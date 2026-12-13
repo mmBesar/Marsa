@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "generic-loopback"
+name = "Any ISO that ships its own loopback.cfg"
+family = "generic"
+priority = 0
+status = "supported"
+note = "Safety net: many distros publish a /boot/grub/loopback.cfg exactly for booting from a file. Marsa hands over to it."
+
+[detect]
+all = ["/boot/grub/loopback.cfg"]
+
+[boot]
+native_only = true

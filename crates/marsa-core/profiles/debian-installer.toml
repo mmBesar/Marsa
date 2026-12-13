@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "debian-installer"
+name = "Debian installer (netinst, DVD)"
+family = "debian"
+priority = 54
+status = "planned"
+note = "The installer initrd on these ISOs cannot find an ISO that is only a file on a USB stick (it needs the separate hd-media initrd). Support through an initrd helper is planned; until then Marsa recognises the ISO and says so instead of failing half way."
+
+[detect]
+any = ["/install.amd/vmlinuz", "/install.a64/vmlinuz", "/install/vmlinuz"]
+none = ["/live", "/casper"]

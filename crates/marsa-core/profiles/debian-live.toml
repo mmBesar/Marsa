@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "debian-live"
+name = "Debian live (live-boot)"
+family = "debian"
+priority = 55
+status = "supported"
+note = "Debian live, Kali, GParted Live, Tails-style live-build ISOs. Kernel and initrd names carry the kernel version, so wildcards are used."
+
+[detect]
+all = ["/live"]
+any = ["/live/vmlinuz*"]
+none = ["/casper"]
+
+[boot]
+native_loopback = true
+kernel = "/live/vmlinuz*"
+initrd = ["/live/initrd*"]
+params = "boot=live components findiso=${iso} quiet splash"

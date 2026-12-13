@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "anaconda"
+name = "Fedora and RHEL family installer (Anaconda)"
+family = "fedora"
+priority = 57
+status = "experimental"
+note = "Fedora Everything and Server netinst/DVD, Rocky, Alma, CentOS Stream installers. Anaconda is told where the ISO file lives with inst.stage2=hd:. Not yet verified on real ISOs."
+
+[detect]
+all = ["/images/pxeboot/vmlinuz", "/images/install.img"]
+none = ["/LiveOS", "/casper", "/live"]
+
+[boot]
+native_loopback = false
+kernel = "/images/pxeboot/vmlinuz"
+initrd = ["/images/pxeboot/initrd.img"]
+params = "inst.stage2=hd:LABEL=${data_label}:${iso} quiet"

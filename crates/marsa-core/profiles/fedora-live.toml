@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "fedora-live"
+name = "Fedora live (dracut LiveOS)"
+family = "fedora"
+priority = 58
+status = "supported"
+note = "Fedora Workstation, KDE, Xfce... live ISOs and other dracut LiveOS images (CentOS Stream, Rocky and Alma live). Uses dracut's iso-scan to find the ISO file."
+
+[detect]
+all = ["/LiveOS"]
+any = ["/LiveOS/squashfs.img", "/LiveOS/rootfs.img"]
+none = ["/casper", "/live"]
+
+[boot]
+native_loopback = false
+kernel = "/images/pxeboot/vmlinuz|/isolinux/vmlinuz"
+initrd = ["/images/pxeboot/initrd.img|/isolinux/initrd.img"]
+params = "root=live:CDLABEL=${label} rd.live.image iso-scan/filename=${iso} quiet"

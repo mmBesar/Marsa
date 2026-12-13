@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "arch"
+name = "Arch Linux (archiso)"
+family = "arch"
+priority = 56
+status = "supported"
+note = "Arch Linux and archiso-based ISOs. Recent images ship a loopback.cfg that Marsa prefers; otherwise archiso's img_dev / img_loop parameters are used."
+
+[detect]
+all = ["/arch/boot"]
+any = ["/arch/boot/x86_64/vmlinuz-linux"]
+
+[boot]
+native_loopback = true
+kernel = "/arch/boot/x86_64/vmlinuz-linux"
+initrd = ["/arch/boot/intel-ucode.img?", "/arch/boot/amd-ucode.img?", "/arch/boot/x86_64/initramfs-linux.img"]
+params = "archisobasedir=arch archisosearchuuid=${iso_uuid} img_dev=/dev/disk/by-uuid/${data_uuid} img_loop=${iso}"

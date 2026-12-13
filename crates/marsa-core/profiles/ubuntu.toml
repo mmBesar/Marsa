@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "ubuntu"
+name = "Ubuntu and derivatives (casper)"
+family = "ubuntu"
+priority = 60
+status = "supported"
+note = "Ubuntu, Kubuntu, Xubuntu, Linux Mint, Pop!_OS, KDE neon, elementary and other casper live ISOs. Ubuntu ISOs ship their own loopback.cfg; Marsa prefers it when present."
+
+[detect]
+all = ["/casper"]
+any = ["/casper/vmlinuz*", "/casper/initrd*"]
+
+[boot]
+native_loopback = true
+kernel = "/casper/vmlinuz|/casper/vmlinuz.efi"
+initrd = ["/casper/initrd|/casper/initrd.lz|/casper/initrd.gz"]
+params = "boot=casper iso-scan/filename=${iso} quiet splash ---"
