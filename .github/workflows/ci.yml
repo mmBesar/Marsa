@@ -11,7 +11,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with: { components: "rustfmt, clippy" }
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Tools for tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso mtools e2fsprogs dosfstools exfatprogs
@@ -35,7 +36,9 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends grub-common grub2-common unifont ${{ matrix.pkgs }}
       - run: scripts/build-boot-assets.sh assets-${{ matrix.name }}
       - uses: actions/upload-artifact@v4
-        with: { name: boot-assets-${{ matrix.name }}, path: "assets-${{ matrix.name }}" }
+        with:
+          name: boot-assets-${{ matrix.name }}
+          path: assets-${{ matrix.name }}
 
   boot-test:
     needs: [lint-test, boot-assets]
@@ -45,9 +48,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/download-artifact@v4
-        with: { name: boot-assets-x86_64, path: assets-x86_64 }
+        with:
+          name: boot-assets-x86_64
+          path: assets-x86_64
       - uses: actions/download-artifact@v4
-        with: { name: boot-assets-arm64, path: assets-arm64 }
+        with:
+          name: boot-assets-arm64
+          path: assets-arm64
       - name: Tools
         run: |
           sudo apt-get update
