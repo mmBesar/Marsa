@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Manual: downloads real distro ISOs, boots them in QEMU and checks that a kernel starts.
+name: Real ISO smoke test
+on:
+  workflow_dispatch:
+    inputs:
+      iso_url:
+        description: "Direct URL of a Linux live ISO"
+        required: true
+      sha256:
+        description: "Expected SHA256 of the ISO"
+        required: true
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf xorriso mtools e2fsprogs dosfstools grub-common grub2-common grub-efi-amd64-bin grub-pc-bin unifont
+      - run: scripts/build-boot-assets.sh assets
+      - run: cargo build --release
+      - name: Download and verify ISO
+        run: |
+          curl -fL -o /tmp/test.iso "${{ inputs.iso_url }}"
+          echo "${{ inputs.sha256 }}  /tmp/test.iso" | sha256sum -c -
+      - name: Inspect
+        run: target/release/marsa inspect /tmp/test.iso
+      - name: Boot (UEFI, serial)
+        run: |
+          target/release/marsa image /tmp/s.img --size 8G --assets assets --iso /tmp/test.iso --serial --timeout 1 --default-iso /isos/test.iso --extra-params console=ttyS0
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars.fd
+          timeout 240 qemu-system-x86_64 -machine q35 -m 3G -display none -serial file:/tmp/serial.log \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/vars.fd \
+            -drive if=none,id=u,format=raw,file=/tmp/s.img -device qemu-xhci -device usb-storage,drive=u,bootindex=1 || true
+          tail -n 40 /tmp/serial.log
+          grep -aiq "Linux version" /tmp/serial.log

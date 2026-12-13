@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "rustfmt, clippy" }
+      - uses: Swatinem/rust-cache@v2
+      - name: Tools for tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso mtools e2fsprogs dosfstools exfatprogs
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  boot-assets:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            pkgs: grub-efi-amd64-bin grub-pc-bin
+            name: x86_64
+          - runner: ubuntu-24.04-arm
+            pkgs: grub-efi-arm64-bin
+            name: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends grub-common grub2-common unifont ${{ matrix.pkgs }}
+      - run: scripts/build-boot-assets.sh assets-${{ matrix.name }}
+      - uses: actions/upload-artifact@v4
+        with: { name: boot-assets-${{ matrix.name }}, path: "assets-${{ matrix.name }}" }
+
+  boot-test:
+    needs: [lint-test, boot-assets]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with: { name: boot-assets-x86_64, path: assets-x86_64 }
+      - uses: actions/download-artifact@v4
+        with: { name: boot-assets-arm64, path: assets-arm64 }
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf xorriso mtools e2fsprogs dosfstools busybox-static cpio
+          cd /tmp && apt-get download linux-image-unsigned-6.8.0-31-generic && dpkg-deb -x linux-image-unsigned-*.deb kroot
+      - name: Merge assets (x86_64 + arm64 in one tree)
+        run: |
+          mkdir assets && cp -r assets-x86_64/* assets/ && cp -r assets-arm64/arm64-efi assets/
+          (cd assets && sha256sum $(find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort) > SHA256SUMS)
+      - run: cargo build --release
+      - name: Boot matrix
+        run: |
+          tests/qemu/make-test-assets.sh /tmp/kroot/boot/vmlinuz-6.8.0-31-generic /tmp/isos
+          for mode in uefi bios; do for t in gpt mbr; do for d in ubuntu fedora arch debian; do
+            tests/qemu/boot-test.sh target/release/marsa assets /tmp/isos/$d-test.iso $mode $t
+          done; done; done
+      - name: Image contains both ARM64 and x86_64 loaders
+        run: |
+          target/release/marsa image /tmp/both.img --size 512M --assets assets
+          START=$(sfdisk -d /tmp/both.img | grep 'name="MARSAEFI"' | sed -E 's/.*start= *([0-9]+),.*/\1/')
+          mdir -i /tmp/both.img@@$((START*512)) ::/EFI/BOOT | tee /tmp/efi.txt
+          grep -q BOOTAA64 /tmp/efi.txt && grep -q BOOTX64 /tmp/efi.txt
