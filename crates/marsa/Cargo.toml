@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "marsa"
+description = "Marsa (مرسى): a truly free multi-ISO boot stick tool. Copy ISOs onto the stick, boot any of them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "marsa"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+marsa-core = { path = "../marsa-core" }
+serde_json.workspace = true
+toml.workspace = true

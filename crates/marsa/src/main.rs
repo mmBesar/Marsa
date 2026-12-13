@@ -1,0 +1,534 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `marsa` command line interface.
+
+use std::fs::File;
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+use marsa_core::assets::Assets;
+use marsa_core::install::{self, Options, Targets};
+use marsa_core::iso9660::Iso;
+use marsa_core::partition::{DataFs, Table, MIB};
+use marsa_core::profile::{ProfileSet, Status};
+use marsa_core::settings::{Settings, Strategy};
+use marsa_core::theme;
+
+#[derive(Parser)]
+#[command(name = "marsa", version, about = "Put many Linux ISOs on one USB stick and boot any of them", long_about = None)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create a bootable disk image file (test it in QEMU or virt-manager)
+    Image {
+        /// Image file to create
+        out: PathBuf,
+        /// Image size, for example 4G or 512M
+        #[arg(long, default_value = "4G")]
+        size: String,
+        /// ISOs to put on the stick (ext4 only)
+        #[arg(long = "iso")]
+        isos: Vec<PathBuf>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Erase a USB disk and install Marsa on it
+    Install {
+        /// Whole disk, for example /dev/sdb
+        device: PathBuf,
+        /// Do not ask for confirmation
+        #[arg(long)]
+        yes: bool,
+        /// Allow disks that are not removable/USB
+        #[arg(long)]
+        allow_fixed_disk: bool,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Refresh boot files and menu on an existing stick or image; ISOs are kept
+    Update {
+        /// Disk or image file made by Marsa
+        target: PathBuf,
+        /// Re-use the settings stored on the stick, only changing what you pass
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Show how Marsa sees an ISO file
+    Inspect { iso: PathBuf },
+    /// List built-in and custom distro profiles
+    Profiles {
+        #[arg(long)]
+        profiles: Option<PathBuf>,
+    },
+    /// List themes and their accent colours
+    Themes,
+    /// Print the default settings file
+    Config,
+    /// Print a libvirt domain XML that boots an image (for virt-manager)
+    Libvirt {
+        image: PathBuf,
+        #[arg(long, default_value = "marsa-test")]
+        name: String,
+        #[arg(long, value_enum, default_value = "uefi")]
+        firmware: Firmware,
+        #[arg(long, value_enum, default_value = "x86_64")]
+        arch: Arch,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Firmware {
+    Uefi,
+    Bios,
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum Arch {
+    #[value(name = "x86_64")]
+    X86_64,
+    #[value(name = "aarch64")]
+    Aarch64,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TableArg {
+    Mbr,
+    Gpt,
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum FsArg {
+    Ext4,
+    Exfat,
+    Ntfs,
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum StrategyArg {
+    Auto,
+    Profile,
+    Native,
+}
+
+#[derive(Args, Clone)]
+struct Common {
+    /// Partition table
+    #[arg(long, value_enum)]
+    table: Option<TableArg>,
+    /// Data partition filesystem. ext4 works with every distro's initrd.
+    #[arg(long, value_enum)]
+    fs: Option<FsArg>,
+    /// EFI partition size in MiB
+    #[arg(long, default_value_t = 64)]
+    esp_size: u64,
+    /// Settings file (see `marsa config`)
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Folder with extra profile .toml files
+    #[arg(long)]
+    profiles: Option<PathBuf>,
+    /// Folder with the boot assets (see scripts/build-boot-assets.sh)
+    #[arg(long)]
+    assets: Option<PathBuf>,
+    /// Menu theme, see `marsa themes`
+    #[arg(long)]
+    theme: Option<String>,
+    /// Accent colour of the theme
+    #[arg(long)]
+    accent: Option<String>,
+    /// Menu title
+    #[arg(long)]
+    title: Option<String>,
+    /// Seconds before the default entry boots (-1 waits forever)
+    #[arg(long)]
+    timeout: Option<i32>,
+    /// ISO to boot by default, as on the stick, e.g. /isos/foo.iso
+    #[arg(long)]
+    default_iso: Option<String>,
+    /// Use the serial console (headless machines, VMs)
+    #[arg(long)]
+    serial: bool,
+    /// Extra kernel parameters added to every entry
+    #[arg(long)]
+    extra_params: Option<String>,
+    /// Boot strategy
+    #[arg(long, value_enum)]
+    strategy: Option<StrategyArg>,
+    /// Do not install the x86_64 UEFI boot loader
+    #[arg(long)]
+    no_x86_64_efi: bool,
+    /// Do not install the ARM64 UEFI boot loader
+    #[arg(long)]
+    no_arm64_efi: bool,
+    /// Do not install the legacy BIOS boot loader
+    #[arg(long)]
+    no_bios: bool,
+}
+
+fn parse_size(s: &str) -> Result<u64> {
+    let s = s.trim();
+    let (num, mult) = match s.chars().last() {
+        Some('K' | 'k') => (&s[..s.len() - 1], 1u64 << 10),
+        Some('M' | 'm') => (&s[..s.len() - 1], MIB),
+        Some('G' | 'g') => (&s[..s.len() - 1], 1 << 30),
+        Some('T' | 't') => (&s[..s.len() - 1], 1 << 40),
+        _ => (s, 1),
+    };
+    let n: f64 = num
+        .parse()
+        .map_err(|_| anyhow!("cannot read size `{s}` (try 4G or 512M)"))?;
+    if n <= 0.0 {
+        bail!("size must be positive");
+    }
+    Ok((n * mult as f64) as u64)
+}
+
+fn build_settings(c: &Common, base: Option<Settings>) -> Result<Settings> {
+    let mut s = match (&c.config, base) {
+        (Some(p), _) => Settings::from_toml(
+            &std::fs::read_to_string(p).with_context(|| p.display().to_string())?,
+        )?,
+        (None, Some(b)) => b,
+        (None, None) => Settings::default(),
+    };
+    if let Some(v) = &c.theme {
+        s.menu.theme = v.clone();
+        if c.accent.is_none() {
+            s.menu.accent.clear();
+        }
+    }
+    if let Some(v) = &c.accent {
+        s.menu.accent = v.clone();
+    }
+    if let Some(v) = &c.title {
+        s.menu.title = v.clone();
+    }
+    if let Some(v) = c.timeout {
+        s.menu.timeout = v;
+    }
+    if let Some(v) = &c.default_iso {
+        s.menu.default_iso = v.clone();
+    }
+    if c.serial {
+        s.menu.serial = true;
+    }
+    if let Some(v) = &c.extra_params {
+        s.boot.extra_params = v.clone();
+    }
+    if let Some(v) = c.strategy {
+        s.boot.strategy = match v {
+            StrategyArg::Auto => Strategy::Auto,
+            StrategyArg::Profile => Strategy::Profile,
+            StrategyArg::Native => Strategy::Native,
+        };
+    }
+    s.validate()?;
+    theme::check(
+        &s.menu.theme,
+        if s.menu.accent.is_empty() {
+            None
+        } else {
+            Some(&s.menu.accent)
+        },
+    )?;
+    Ok(s)
+}
+
+fn build_options(
+    c: &Common,
+    base: Option<Settings>,
+    isos: Vec<PathBuf>,
+    table_hint: Option<Table>,
+) -> Result<Options> {
+    let table = match (c.table, table_hint) {
+        (Some(TableArg::Mbr), _) => Table::Mbr,
+        (Some(TableArg::Gpt), _) => Table::Gpt,
+        (None, Some(t)) => t,
+        // GPT works with every UEFI machine and with BIOS through the BIOS boot partition.
+        (None, None) => Table::Gpt,
+    };
+    let fs = match c.fs {
+        Some(FsArg::Exfat) => DataFs::Exfat,
+        Some(FsArg::Ntfs) => DataFs::Ntfs,
+        Some(FsArg::Ext4) | None => DataFs::Ext4,
+    };
+    let assets = Assets::locate(c.assets.as_deref())?;
+    let mut targets = Targets::all_available(&assets, table);
+    if c.no_x86_64_efi {
+        targets.efi_x86_64 = false;
+    }
+    if c.no_arm64_efi {
+        targets.efi_arm64 = false;
+    }
+    if c.no_bios {
+        targets.bios = false;
+    }
+    let mut profiles = ProfileSet::builtin()?;
+    if let Some(dir) = &c.profiles {
+        profiles.merge_dir(dir)?;
+    }
+    Ok(Options {
+        table,
+        fs,
+        esp_mib: c.esp_size,
+        settings: build_settings(c, base)?,
+        profiles,
+        assets,
+        targets,
+        isos,
+    })
+}
+
+fn describe_targets(t: &Targets) -> String {
+    let mut v = Vec::new();
+    if t.efi_x86_64 {
+        v.push("UEFI x86_64");
+    }
+    if t.efi_arm64 {
+        v.push("UEFI ARM64");
+    }
+    if t.bios {
+        v.push("BIOS");
+    }
+    v.join(", ")
+}
+
+fn human(b: u64) -> String {
+    if b >= 1 << 30 {
+        format!("{:.1} GiB", b as f64 / (1u64 << 30) as f64)
+    } else {
+        format!("{} MiB", b / MIB)
+    }
+}
+
+fn warn_missing(o: &Options) {
+    if !o.targets.efi_arm64 {
+        eprintln!(
+            "note: no ARM64 boot loader in the assets, this stick will not boot on ARM64 machines"
+        );
+    }
+    if !o.targets.efi_x86_64 {
+        eprintln!("note: no x86_64 UEFI boot loader in the assets");
+    }
+    if !o.targets.bios {
+        eprintln!("note: no legacy BIOS boot loader selected or available");
+    }
+}
+
+fn run() -> Result<()> {
+    let cli = Cli::parse();
+    let mut log = |m: &str| eprintln!("  {m}");
+    match cli.cmd {
+        Cmd::Image {
+            out,
+            size,
+            isos,
+            common,
+        } => {
+            let o = build_options(&common, None, isos, None)?;
+            warn_missing(&o);
+            let r = install::create_image(&out, parse_size(&size)?, &o, &mut log)?;
+            println!(
+                "Created {} with: {}",
+                out.display(),
+                describe_targets(&r.targets)
+            );
+            println!("Boot it with: marsa libvirt {} | virsh define /dev/stdin   (see docs/VIRT-MANAGER.md)", out.display());
+        }
+        Cmd::Install {
+            device,
+            yes,
+            allow_fixed_disk,
+            common,
+        } => {
+            let info = install::inspect_device(&device)?;
+            let o = build_options(&common, None, Vec::new(), None)?;
+            warn_missing(&o);
+            println!(
+                "About to ERASE {} ({}, {})",
+                info.path.display(),
+                info.model,
+                human(info.size_bytes)
+            );
+            if !yes {
+                print!("Type the device name ({}) to continue: ", info.name);
+                io::stdout().flush()?;
+                let mut line = String::new();
+                io::stdin().lock().read_line(&mut line)?;
+                if line.trim() != info.name && line.trim() != info.path.to_string_lossy() {
+                    bail!("cancelled, nothing was changed");
+                }
+            }
+            let r = install::install_device(&info, &o, allow_fixed_disk, &mut log)?;
+            println!(
+                "Done. Boots: {}. Copy ISOs to the data partition (label {}).",
+                describe_targets(&r.targets),
+                o.settings.scan.data_label
+            );
+        }
+        Cmd::Update { target, common } => {
+            let existing = install::read_installed_settings(&target).ok().flatten();
+            let table_hint = {
+                let mut f = File::open(&target)?;
+                marsa_core::partition::read_layout(&mut f)?.table
+            };
+            let o = build_options(&common, existing, Vec::new(), Some(table_hint))?;
+            warn_missing(&o);
+            install::update(&target, &o, &mut log)?;
+            println!("Updated {}. ISOs were not touched.", target.display());
+        }
+        Cmd::Inspect { iso } => inspect(&iso)?,
+        Cmd::Profiles { profiles } => {
+            let mut set = ProfileSet::builtin()?;
+            if let Some(d) = profiles {
+                set.merge_dir(&d)?;
+            }
+            for p in set.iter() {
+                let st = match p.status {
+                    Status::Supported => "supported",
+                    Status::Experimental => "experimental",
+                    Status::Planned => "planned",
+                };
+                println!("{:<18} {:<13} {}", p.id, st, p.name);
+                if !p.note.is_empty() {
+                    println!("{:<18} {:<13} {}", "", "", p.note.trim());
+                }
+            }
+        }
+        Cmd::Themes => {
+            for p in theme::PALETTES {
+                let acc: Vec<&str> = p.accents.iter().map(|(n, _)| *n).collect();
+                println!(
+                    "{} (default accent: {})\n    accents: {}",
+                    p.id,
+                    p.default_accent,
+                    acc.join(" ")
+                );
+            }
+        }
+        Cmd::Config => print!("{}", Settings::default().to_toml()),
+        Cmd::Libvirt {
+            image,
+            name,
+            firmware,
+            arch,
+        } => print!("{}", libvirt_xml(&image, &name, firmware, arch)?),
+    }
+    Ok(())
+}
+
+fn inspect(path: &Path) -> Result<()> {
+    let f = File::open(path).with_context(|| path.display().to_string())?;
+    let mut iso = Iso::open(f)?;
+    println!("file:        {}", path.display());
+    println!("label:       {}", iso.label());
+    println!(
+        "iso uuid:    {}",
+        iso.grub_uuid().unwrap_or_else(|| "(none)".into())
+    );
+    if iso.has_udf() {
+        println!(
+            "note:        contains UDF (Windows-style) data; Windows ISOs are not supported yet"
+        );
+    }
+    let set = ProfileSet::builtin()?;
+    match set.identify(&mut iso)? {
+        None => println!("profile:     none matched (will not be bootable by Marsa)"),
+        Some(p) => {
+            let st = p.status.as_str();
+            println!("profile:     {} [{}]", p.id, st);
+            if !p.note.is_empty() {
+                println!("note:        {}", p.note.trim());
+            }
+            if let Some(r) = p.resolve(&mut iso)? {
+                println!("kernel:      {}", r.kernel);
+                for i in &r.initrds {
+                    println!("initrd:      {i}");
+                }
+            } else if p.boot.is_some() {
+                println!(
+                    "warning:     profile matched but kernel/initrd were not found inside the ISO"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn libvirt_xml(image: &Path, name: &str, fw: Firmware, arch: Arch) -> Result<String> {
+    let img = image
+        .canonicalize()
+        .with_context(|| image.display().to_string())?;
+    let img = img.to_string_lossy();
+    if img.contains(['<', '>', '&', '"']) {
+        bail!("image path contains characters that cannot be put in XML");
+    }
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("--name may only contain letters, digits, - and _");
+    }
+    let (machine_arch, machine, os_extra, video, cpu) = match (arch, fw) {
+        (Arch::X86_64, Firmware::Uefi) => ("x86_64", "q35", "<loader readonly=\"yes\" type=\"pflash\">/usr/share/OVMF/OVMF_CODE_4M.fd</loader>\n    <nvram template=\"/usr/share/OVMF/OVMF_VARS_4M.fd\"/>", "virtio", "<cpu mode=\"host-passthrough\"/>"),
+        (Arch::X86_64, Firmware::Bios) => ("x86_64", "q35", "", "virtio", "<cpu mode=\"host-passthrough\"/>"),
+        (Arch::Aarch64, _) => ("aarch64", "virt", "<loader readonly=\"yes\" type=\"pflash\">/usr/share/AAVMF/AAVMF_CODE.fd</loader>\n    <nvram template=\"/usr/share/AAVMF/AAVMF_VARS.fd\"/>", "virtio", "<cpu mode=\"maximum\"/>"),
+    };
+    let type_dom = if matches!(arch, Arch::X86_64) {
+        "kvm"
+    } else {
+        "qemu"
+    };
+    let usb_ctl = if matches!(arch, Arch::Aarch64) {
+        "<controller type=\"usb\" model=\"qemu-xhci\"/>\n    <input type=\"keyboard\" bus=\"usb\"/>\n    "
+    } else {
+        ""
+    };
+    Ok(format!(
+        r#"<domain type="{type_dom}">
+  <name>{name}</name>
+  <memory unit="MiB">2048</memory>
+  <vcpu>2</vcpu>
+  <os>
+    <type arch="{machine_arch}" machine="{machine}">hvm</type>
+    {os_extra}
+  </os>
+  <features><acpi/>{apic}</features>
+  {cpu}
+  <devices>
+    {usb_ctl}<!-- The Marsa image is attached as a removable USB stick, like the real thing. -->
+    <disk type="file" device="disk">
+      <driver name="qemu" type="raw"/>
+      <source file="{img}"/>
+      <target dev="sda" bus="usb" removable="on"/>
+      <boot order="1"/>
+    </disk>
+    <graphics type="spice" autoport="yes"/>
+    <video><model type="{video}"/></video>
+    <serial type="pty"/>
+    <console type="pty"/>
+  </devices>
+</domain>
+"#,
+        apic = if matches!(arch, Arch::X86_64) {
+            "<apic/>"
+        } else {
+            "<gic version=\"3\"/>"
+        },
+    ))
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
