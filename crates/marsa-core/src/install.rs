@@ -6,13 +6,13 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use crate::assets::{self, Assets};
+use crate::blockio::Slice;
 use crate::partition::{self, DataFs, Layout, PartKind, Table, SECTOR};
 use crate::profile::ProfileSet;
 use crate::settings::Settings;
-use crate::{bios, grubgen, theme, tools, Error, Result};
+use crate::{bios, ext4, fat, grubgen, theme, tools, Error, Result};
 
 pub const ESP_LABEL: &str = "MARSAEFI";
 
@@ -156,9 +156,10 @@ fn check_assets(o: &Options) -> Result<()> {
         ));
     }
     o.settings.validate()?;
-    if !o.isos.is_empty() && o.fs != DataFs::Ext4 {
+    if o.fs != DataFs::Ext4 {
         return Err(Error::Refused(
-            "copying ISOs while creating the stick only works with --fs ext4; for exfat/ntfs copy them after mounting".into(),
+            "only ext4 is built in for now (exFAT/NTFS for Windows-readable sticks are planned)"
+                .into(),
         ));
     }
     Ok(())
@@ -203,33 +204,41 @@ pub fn create_image(
     let stage = tempfile::tempdir_in(parent)?;
     stage_esp(o, stage.path())?;
     let esp = layout.find(PartKind::Esp).expect("planned");
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.as_file().set_len(esp.size_bytes())?;
-    tools::mkfs_esp(tmp.path(), ESP_LABEL)?;
-    tools::mcopy_dir(&tmp.path().to_string_lossy(), stage.path())?;
-    splice_sparse(
-        tmp.as_file_mut(),
-        esp.size_bytes(),
-        &mut img,
-        esp.offset_bytes(),
+    fat::format(
+        Slice::new(&mut img, esp.offset_bytes(), esp.size_bytes()),
+        ESP_LABEL,
+    )?;
+    fat::populate(
+        Slice::new(&mut img, esp.offset_bytes(), esp.size_bytes()),
+        stage.path(),
     )?;
     log("wrote EFI system partition");
-    drop(tmp);
 
     let data = layout.find(PartKind::Data).expect("planned");
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.as_file().set_len(data.size_bytes())?;
-    tools::mkfs_data(o.fs, tmp.path(), &o.settings.scan.data_label)?;
-    if !o.isos.is_empty() {
+    if o.isos.is_empty() {
+        ext4::format(
+            &mut Slice::new(&mut img, data.offset_bytes(), data.size_bytes()),
+            data.size_bytes(),
+            &o.settings.scan.data_label,
+        )?;
+    } else {
+        // Copying files in needs the debugfs tool; build the filesystem in a temp file first.
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        tmp.as_file().set_len(data.size_bytes())?;
+        ext4::format(
+            tmp.as_file_mut(),
+            data.size_bytes(),
+            &o.settings.scan.data_label,
+        )?;
         tools::ext4_seed_isos(tmp.path(), &o.isos)?;
         log(&format!("copied {} ISO file(s) into /isos", o.isos.len()));
+        splice_sparse(
+            tmp.as_file_mut(),
+            data.size_bytes(),
+            &mut img,
+            data.offset_bytes(),
+        )?;
     }
-    splice_sparse(
-        tmp.as_file_mut(),
-        data.size_bytes(),
-        &mut img,
-        data.offset_bytes(),
-    )?;
     log(&format!(
         "wrote data partition ({}, label {})",
         o.fs.as_str(),
@@ -261,6 +270,64 @@ fn sys_read(name: &str, rel: &str) -> Option<String> {
         .map(|s| s.trim().to_string())
 }
 
+/// Refuse when the disk or any of its partitions is mounted.
+pub fn check_not_mounted(path: &Path) -> Result<()> {
+    let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+    let p = path.to_string_lossy();
+    for line in mounts.lines() {
+        let src = line.split_whitespace().next().unwrap_or("");
+        let is_part = src.strip_prefix(p.as_ref()).is_some_and(|r| {
+            let r = r.strip_prefix('p').unwrap_or(r);
+            !r.is_empty() && r.chars().all(|c| c.is_ascii_digit())
+        });
+        if src == p || is_part {
+            return Err(Error::Refused(format!(
+                "{src} is mounted; unmount it first (your file manager may have mounted it)"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Disks the user might want to install to: USB and removable ones first.
+pub fn list_devices() -> Vec<DeviceInfo> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/sys/block") else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if ["loop", "ram", "zram", "dm-", "sr", "md", "nbd", "fd"]
+            .iter()
+            .any(|p| name.starts_with(p))
+        {
+            continue;
+        }
+        let size_bytes = sys_read(&name, "size")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+            * 512;
+        if size_bytes == 0 {
+            continue;
+        }
+        let link = std::fs::read_link(format!("/sys/block/{name}"))
+            .map(|l| l.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let vendor = sys_read(&name, "device/vendor").unwrap_or_default();
+        let model = sys_read(&name, "device/model").unwrap_or_else(|| "unknown".into());
+        out.push(DeviceInfo {
+            path: PathBuf::from(format!("/dev/{name}")),
+            model: format!("{vendor} {model}").trim().to_string(),
+            removable: sys_read(&name, "removable").as_deref() == Some("1"),
+            usb: link.contains("/usb"),
+            size_bytes,
+            name,
+        });
+    }
+    out.sort_by_key(|d| (!(d.usb || d.removable), d.name.clone()));
+    out
+}
+
 /// Look at a block device and refuse anything that is not a whole, unmounted disk.
 pub fn inspect_device(dev: &Path) -> Result<DeviceInfo> {
     let path = dev
@@ -284,20 +351,7 @@ pub fn inspect_device(dev: &Path) -> Result<DeviceInfo> {
             path.display()
         )));
     }
-    let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
-    let p = path.to_string_lossy();
-    for line in mounts.lines() {
-        let src = line.split_whitespace().next().unwrap_or("");
-        let is_part = src.strip_prefix(p.as_ref()).is_some_and(|r| {
-            let r = r.strip_prefix('p').unwrap_or(r);
-            !r.is_empty() && r.chars().all(|c| c.is_ascii_digit())
-        });
-        if src == p || is_part {
-            return Err(Error::Refused(format!(
-                "{src} is mounted; unmount it first"
-            )));
-        }
-    }
+    check_not_mounted(&path)?;
     let size_bytes = sys_read(&name, "size")
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0)
@@ -315,35 +369,74 @@ pub fn inspect_device(dev: &Path) -> Result<DeviceInfo> {
     })
 }
 
-fn part_node(dev: &Path, index: u8) -> PathBuf {
-    let s = dev.to_string_lossy();
-    if s.chars().last().is_some_and(|c| c.is_ascii_digit()) {
-        PathBuf::from(format!("{s}p{index}"))
-    } else {
-        PathBuf::from(format!("{s}{index}"))
-    }
+#[repr(C)]
+struct BlkpgPartition {
+    start: i64,
+    length: i64,
+    pno: libc::c_int,
+    devname: [u8; 64],
+    volname: [u8; 64],
 }
 
-fn wait_for_nodes(dev: &Path, layout: &Layout) -> Result<()> {
-    let _ = tools::run("blockdev", &["--rereadpt".into(), dev.into()]);
-    // Some devices (loop devices without partscan) only learn about partitions through partx.
-    let _ = tools::run("partx", &["--update".into(), dev.into()]);
-    let _ = tools::run("partx", &["--add".into(), dev.into()]);
-    let _ = tools::run("udevadm", &["settle".into()]);
-    for _ in 0..50 {
-        if layout
-            .parts
-            .iter()
-            .all(|p| part_node(dev, p.index).exists())
-        {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(200));
+#[repr(C)]
+struct BlkpgIoctlArg {
+    op: libc::c_int,
+    flags: libc::c_int,
+    datalen: libc::c_int,
+    data: *mut libc::c_void,
+}
+
+fn partitions_visible(name: &str, layout: &Layout) -> bool {
+    layout.parts.iter().all(|p| {
+        let n = if name.ends_with(|c: char| c.is_ascii_digit()) {
+            format!("{name}p{}", p.index)
+        } else {
+            format!("{name}{}", p.index)
+        };
+        Path::new(&format!("/sys/block/{name}/{n}")).exists()
+    })
+}
+
+/// Make the kernel notice the new partitions so the stick can be used right away.
+/// Best effort: the data is already on the device either way.
+fn reread_partitions(dev: &File, name: &str, layout: &Layout) {
+    use std::os::unix::io::AsRawFd;
+    const BLKRRPART: libc::c_ulong = 0x125F;
+    const BLKPG: libc::c_ulong = 0x1269;
+    let fd = dev.as_raw_fd();
+    // SAFETY: plain ioctls on an open block device file descriptor; the structs
+    // match the kernel's `blkpg_ioctl_arg` / `blkpg_partition` layout.
+    unsafe {
+        libc::ioctl(fd, BLKRRPART);
     }
-    Err(Error::Layout(format!(
-        "the kernel did not create the partition nodes for {}",
-        dev.display()
-    )))
+    for _ in 0..10 {
+        if partitions_visible(name, layout) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // Some devices refuse a full re-read; add the partitions one by one instead.
+    for p in &layout.parts {
+        for op in [2, 1] {
+            let mut part = BlkpgPartition {
+                start: p.offset_bytes() as i64,
+                length: p.size_bytes() as i64,
+                pno: p.index as libc::c_int,
+                devname: [0; 64],
+                volname: [0; 64],
+            };
+            let mut arg = BlkpgIoctlArg {
+                op,
+                flags: 0,
+                datalen: std::mem::size_of::<BlkpgPartition>() as libc::c_int,
+                data: &mut part as *mut _ as *mut libc::c_void,
+            };
+            // SAFETY: see above.
+            unsafe {
+                libc::ioctl(fd, BLKPG, &mut arg as *mut BlkpgIoctlArg);
+            }
+        }
+    }
 }
 
 /// Erase and install Marsa on a whole device. The caller must already have
@@ -367,41 +460,54 @@ pub fn install_device(
         ));
     }
     check_assets(o)?;
+    check_not_mounted(&info.path)?;
     let layout = Layout::plan(info.size_bytes, o.table, o.fs, o.esp_mib)?;
     log(&format!(
         "writing partition table to {}",
         info.path.display()
     ));
-    let mut dev = OpenOptions::new().read(true).write(true).open(&info.path)?;
+    let mut dev = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&info.path)
+        .map_err(|e| {
+            Error::Refused(format!(
+                "cannot open {}: {e} (run with sudo?)",
+                info.path.display()
+            ))
+        })?;
     // Clear any old signatures at both ends so stale metadata cannot confuse tools.
     write_at(&mut dev, 0, &vec![0u8; 2 << 20])?;
     let end = info.size_bytes.saturating_sub(1 << 20);
     write_at(&mut dev, end, &vec![0u8; 1 << 20])?;
     write_boot_structures(&mut dev, &layout, o)?;
-    dev.sync_all()?;
-    drop(dev);
-    wait_for_nodes(&info.path, &layout)?;
 
     let esp = layout.find(PartKind::Esp).expect("planned");
-    let esp_node = part_node(&info.path, esp.index);
-    tools::mkfs_esp(&esp_node, ESP_LABEL)?;
     let stage = tempfile::tempdir()?;
     stage_esp(o, stage.path())?;
-    tools::mcopy_dir(&esp_node.to_string_lossy(), stage.path())?;
+    fat::format(
+        Slice::new(&mut dev, esp.offset_bytes(), esp.size_bytes()),
+        ESP_LABEL,
+    )?;
+    fat::populate(
+        Slice::new(&mut dev, esp.offset_bytes(), esp.size_bytes()),
+        stage.path(),
+    )?;
     log("wrote EFI system partition");
 
     let data = layout.find(PartKind::Data).expect("planned");
-    let data_node = part_node(&info.path, data.index);
-    tools::mkfs_data(o.fs, &data_node, &o.settings.scan.data_label)?;
-    if !o.isos.is_empty() {
-        tools::ext4_seed_isos(&data_node, &o.isos)?;
-    }
+    ext4::format(
+        &mut Slice::new(&mut dev, data.offset_bytes(), data.size_bytes()),
+        data.size_bytes(),
+        &o.settings.scan.data_label,
+    )?;
     log(&format!(
         "wrote data partition ({}, label {})",
         o.fs.as_str(),
         o.settings.scan.data_label
     ));
-    let _ = tools::run("udevadm", &["settle".into()]);
+    dev.sync_all()?;
+    reread_partitions(&dev, &info.name, &layout);
     Ok(Report {
         layout,
         targets: o.targets,
@@ -411,25 +517,26 @@ pub fn install_device(
 // ---------------------------------------------------------------------------
 // Update
 
-/// Where the ESP of an existing stick can be reached by mtools.
-fn esp_spec(target: &Path, layout: &Layout) -> Result<String> {
-    let esp = layout.find(PartKind::Esp).ok_or_else(|| {
+fn open_target(target: &Path) -> Result<(File, Layout, bool)> {
+    let is_dev = std::fs::metadata(target)?.file_type().is_block_device();
+    let mut f = OpenOptions::new().read(true).write(true).open(target)?;
+    let layout = partition::read_layout(&mut f)?;
+    Ok((f, layout, is_dev))
+}
+
+fn esp_of(layout: &Layout) -> Result<partition::Part> {
+    layout.find(PartKind::Esp).cloned().ok_or_else(|| {
         Error::Layout("no EFI system partition found; was this stick made by Marsa?".into())
-    })?;
-    let md = std::fs::metadata(target)?;
-    if md.file_type().is_block_device() {
-        Ok(part_node(target, esp.index).to_string_lossy().to_string())
-    } else {
-        Ok(format!("{}@@{}", target.display(), esp.offset_bytes()))
-    }
+    })
 }
 
 /// Settings stored on an existing Marsa stick, if it has any.
 pub fn read_installed_settings(target: &Path) -> Result<Option<Settings>> {
     let mut f = File::open(target)?;
     let layout = partition::read_layout(&mut f)?;
-    let spec = esp_spec(target, &layout)?;
-    match tools::mtype(&spec, "marsa/marsa.toml") {
+    let esp = esp_of(&layout)?;
+    let slice = Slice::new(&mut f, esp.offset_bytes(), esp.size_bytes());
+    match fat::read_file(slice, "marsa/marsa.toml")? {
         Some(bytes) => Ok(Some(Settings::from_toml(&String::from_utf8_lossy(&bytes))?)),
         None => Ok(None),
     }
@@ -438,28 +545,18 @@ pub fn read_installed_settings(target: &Path) -> Result<Option<Settings>> {
 /// Replace the boot files and menu on an existing stick. ISOs are not touched.
 pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<Layout> {
     check_assets(o)?;
-    let md = std::fs::metadata(target)?;
-    let is_dev = md.file_type().is_block_device();
-    let mut f = OpenOptions::new().read(true).write(true).open(target)?;
-    let layout = partition::read_layout(&mut f)?;
-    let spec = esp_spec(target, &layout)?;
+    let (mut f, layout, is_dev) = open_target(target)?;
     if is_dev {
-        // Make sure nothing has the ESP mounted while we rewrite it.
-        let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
-        if mounts
-            .lines()
-            .any(|l| l.split_whitespace().next() == Some(spec.as_str()))
-        {
-            return Err(Error::Refused(format!(
-                "{spec} is mounted; unmount it first"
-            )));
-        }
+        check_not_mounted(target)?;
     }
-
+    let esp = esp_of(&layout)?;
     let stage = tempfile::tempdir()?;
     stage_esp(o, stage.path())?;
-    tools::mdeltree(&spec, &["marsa", "EFI"]);
-    tools::mcopy_dir(&spec, stage.path())?;
+    fat::replace(
+        Slice::new(&mut f, esp.offset_bytes(), esp.size_bytes()),
+        &["marsa", "EFI"],
+        stage.path(),
+    )?;
     log("refreshed menu, theme and GRUB images on the EFI partition");
 
     if o.targets.bios {
@@ -481,5 +578,10 @@ pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<L
         }
     }
     f.sync_all()?;
+    if is_dev {
+        if let Some(n) = target.file_name().and_then(|n| n.to_str()) {
+            reread_partitions(&f, n, &layout);
+        }
+    }
     Ok(layout)
 }

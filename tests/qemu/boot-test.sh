@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Boot a Marsa image in QEMU (UEFI or BIOS) and check the serial log.
-# Usage: boot-test.sh <marsa-bin> <assets> <iso> <uefi|bios> <mbr|gpt> [expected-cmdline-substring]
+# Usage: boot-test.sh <marsa-bin> <assets-dir|-> (- = use the assets built into the binary)
+#   args:  <marsa-bin> <assets> <iso> <uefi|bios> <mbr|gpt> [expected-cmdline-substring]
 set -euo pipefail
 MARSA=$1 ASSETS=$2 ISO=$3 MODE=$4 TABLE=$5 EXPECT=${6:-}
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 NAME=$(basename "$ISO")
-"$MARSA" image "$W/s.img" --size 512M --assets "$ASSETS" --table "$TABLE" --iso "$ISO" \
+AS=(); [ "$ASSETS" = "-" ] || AS=(--assets "$ASSETS")
+"$MARSA" image "$W/s.img" --size 512M "${AS[@]}" --table "$TABLE" --iso "$ISO" \
   --serial --timeout 1 --default-iso "/isos/$NAME" --extra-params "console=ttyS0" >/dev/null 2>&1
 ARGS=(-machine q35 -m 1024 -display none -serial "file:$W/serial.log" -no-reboot
       -drive if=none,id=u,format=raw,file="$W/s.img" -device qemu-xhci -device usb-storage,drive=u,bootindex=1)

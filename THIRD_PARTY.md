@@ -10,10 +10,13 @@ Ventoy or any other multi-boot project.** Facts used, and from where:
 | Catppuccin colour palettes | https://github.com/catppuccin/catppuccin | MIT, © Catppuccin | Colour values in `theme.rs` |
 | ISO 9660 / Rock Ridge | ECMA-119, IEEE P1282 / RRIP specifications | n/a | Own reader in `iso9660.rs` |
 | MBR / GPT | UEFI specification, public documentation | n/a | Own writer in `partition.rs` |
+| ext4 on-disk format | kernel.org "ext4 Data Structures and Algorithms" documentation | n/a | Own minimal formatter in `ext4.rs`, checked with `e2fsck` |
+| `fatfs` crate | https://github.com/rafalh/rust-fatfs | MIT | Formats and writes the FAT32 EFI partition |
+| `libc` crate | https://github.com/rust-lang/libc | MIT / Apache-2.0 | Kernel `ioctl` calls to re-read partition tables |
 | Rust crates | see `Cargo.lock` | MIT / Apache-2.0 | serde, clap, toml, sha2, crc32fast, uuid, tempfile, thiserror, anyhow |
 
-Runtime tools called as programs (not linked): e2fsprogs, dosfstools, exfatprogs,
-ntfs-3g, mtools, util-linux.
+Marsa calls no external programs when creating a stick. Only the optional
+`marsa image --iso` shortcut uses `debugfs` (e2fsprogs) to copy ISOs into a fresh image.
 
 If a snippet from another project is ever adapted, it will be listed here and in `NOTICE`
 before it is merged.

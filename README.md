@@ -14,25 +14,30 @@ A truly free (GPL-3.0-or-later) alternative to Ventoy, written in Rust, built on
 
 * **Transparent**: no binary blobs; the boot loader is stock GRUB built from source, the menu is generated from plain TOML.
 * **One stick, every machine**: the same stick boots **UEFI x86_64, UEFI ARM64 and legacy BIOS**.
-* **ext4 data partition by default**: every distro's initrd can read it (exFAT/NTFS are available with `--fs`).
+* **ext4 data partition**: every distro's initrd can read it. (A Windows-readable exFAT option is planned.)
+* **No dependencies**: formatting (ext4, FAT32) and boot-code writing are built in.
 * **Themed menu**: Catppuccin (Latte, Frappé, Macchiato, Mocha; every accent), AMOLED, and two Marsa themes.
 * **Test without a stick**: `marsa image` writes a disk image you can boot in QEMU or virt-manager.
 
 ## Quick start
 
+Download `marsa-linux-x86_64` (or `marsa-linux-aarch64`) from the Releases page. It is **one self-contained program**: boot loaders for x86_64, ARM64 and BIOS are built in, and it needs no other tools.
+
 ```sh
-cargo build --release
-scripts/build-boot-assets.sh assets            # GRUB images (on an ARM64 machine, adds ARM64)
-
-# Try it in a VM (no USB needed):
-target/release/marsa image test.img --size 4G --iso ubuntu.iso --iso fedora.iso
-target/release/marsa libvirt test.img | virsh define /dev/stdin     # then open virt-manager
-
-# Real stick (ERASES the disk):
-sudo target/release/marsa install /dev/sdX
+chmod +x marsa-linux-x86_64
+sudo ./marsa-linux-x86_64          # pick your USB drive, confirm, done
 ```
 
-Then copy more `.iso` files anywhere on the `MARSA` partition. Details: [docs/VIRT-MANAGER.md](docs/VIRT-MANAGER.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROFILES.md](docs/PROFILES.md).
+Then replug the stick, copy `.iso` files onto the `MARSA` partition (any folder), boot from the stick and pick one.
+
+No stick handy? Make a disk image and boot it in virt-manager or QEMU:
+
+```sh
+./marsa-linux-x86_64 image test.img --size 4G
+./marsa-linux-x86_64 libvirt test.img | virsh define /dev/stdin     # then open virt-manager
+```
+
+Details: [docs/VIRT-MANAGER.md](docs/VIRT-MANAGER.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROFILES.md](docs/PROFILES.md).
 
 | Command | What it does |
 |---|---|
@@ -49,10 +54,10 @@ Verified in QEMU (synthetic ISOs with a real kernel, in CI): Ubuntu/casper, Fedo
 | Area | State |
 |---|---|
 | UEFI x86_64, BIOS | tested in QEMU |
-| UEFI ARM64 | built in CI on an ARM64 runner; **not yet boot-tested** |
+| UEFI ARM64 | built and boot-tested in CI on an ARM64 runner (first runs; treat as unverified until it is green) |
 | Real distro ISOs | manual workflow provided; community testing welcome |
 | Fedora netinst/Everything (`anaconda`) | experimental |
-| Debian installer/netinst | planned (needs initrd injection) |
+| Debian installer / netinst / `mini.iso` | planned (needs initrd injection); use Debian *live* ISOs for now |
 | Windows ISOs | planned |
 | Secure Boot | **not supported yet** (unsigned GRUB; disable Secure Boot) |
 | GUI | planned |

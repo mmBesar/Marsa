@@ -10,7 +10,10 @@
 
 pub mod assets;
 pub mod bios;
+pub mod blockio;
 pub mod error;
+pub mod ext4;
+pub mod fat;
 pub mod grubgen;
 pub mod install;
 pub mod iso9660;

@@ -12,9 +12,19 @@ use sha2::{Digest, Sha256};
 use crate::partition::Table;
 use crate::{Error, Result};
 
+include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
+
+#[derive(Debug, Clone)]
+enum Source {
+    /// Compiled into the binary.
+    Embedded,
+    /// A directory on disk.
+    Dir(PathBuf),
+}
+
 #[derive(Debug, Clone)]
 pub struct Assets {
-    root: PathBuf,
+    source: Source,
 }
 
 pub const X86_64_EFI: &str = "x86_64-efi/BOOTX64.EFI";
@@ -25,9 +35,15 @@ pub const BIOS_CORE_GPT: &str = "i386-pc/core-gpt.img";
 pub const FONT: &str = "fonts/unicode.pf2";
 
 impl Assets {
-    /// Find the assets: explicit path, `$MARSA_ASSETS`, then next to the binary
-    /// and the usual system locations.
+    /// Find the assets: explicit path, `$MARSA_ASSETS`, the ones compiled into
+    /// this binary, then next to the binary and the usual system locations.
     pub fn locate(explicit: Option<&Path>) -> Result<Self> {
+        if explicit.is_none() && std::env::var_os("MARSA_ASSETS").is_none() && !EMBEDDED.is_empty()
+        {
+            return Ok(Self {
+                source: Source::Embedded,
+            });
+        }
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Some(p) = explicit {
             candidates.push(p.to_path_buf());
@@ -45,7 +61,9 @@ impl Assets {
         candidates.push("/usr/share/marsa/assets".into());
         for c in &candidates {
             if c.join("SHA256SUMS").is_file() || c.join(FONT).is_file() {
-                return Ok(Self { root: c.clone() });
+                return Ok(Self {
+                    source: Source::Dir(c.clone()),
+                });
             }
         }
         Err(Error::Assets(format!(
@@ -54,16 +72,32 @@ impl Assets {
         )))
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
+    /// Human-readable origin of the assets.
+    pub fn describe(&self) -> String {
+        match &self.source {
+            Source::Embedded => "built into this program".into(),
+            Source::Dir(d) => d.display().to_string(),
+        }
     }
 
     pub fn has(&self, rel: &str) -> bool {
-        self.root.join(rel).is_file()
+        match &self.source {
+            Source::Embedded => EMBEDDED.iter().any(|(n, _)| *n == rel),
+            Source::Dir(d) => d.join(rel).is_file(),
+        }
     }
 
     pub fn read(&self, rel: &str) -> Result<Vec<u8>> {
-        std::fs::read(self.root.join(rel)).map_err(|e| Error::Assets(format!("{rel}: {e}")))
+        match &self.source {
+            Source::Embedded => EMBEDDED
+                .iter()
+                .find(|(n, _)| *n == rel)
+                .map(|(_, d)| d.to_vec())
+                .ok_or_else(|| Error::Assets(format!("{rel}: not built in"))),
+            Source::Dir(d) => {
+                std::fs::read(d.join(rel)).map_err(|e| Error::Assets(format!("{rel}: {e}")))
+            }
+        }
     }
 
     pub fn has_bios(&self, table: Table) -> bool {
@@ -79,9 +113,13 @@ impl Assets {
 
     /// Check every file listed in `SHA256SUMS`. Returns the number verified.
     pub fn verify(&self) -> Result<usize> {
-        let sums = std::fs::read_to_string(self.root.join("SHA256SUMS")).map_err(|_| {
-            Error::Assets("SHA256SUMS is missing; refusing unverifiable boot assets".into())
-        })?;
+        let sums = self
+            .read("SHA256SUMS")
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .ok_or_else(|| {
+                Error::Assets("SHA256SUMS is missing; refusing unverifiable boot assets".into())
+            })?;
         let mut n = 0;
         for line in sums.lines().filter(|l| !l.trim().is_empty()) {
             let (hash, name) = line

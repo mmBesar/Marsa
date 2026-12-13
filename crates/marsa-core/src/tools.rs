@@ -8,7 +8,6 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use crate::partition::DataFs;
 use crate::{Error, Result};
 
 fn hint(tool: &str) -> &'static str {
@@ -49,75 +48,6 @@ pub fn run(tool: &str, args: &[OsString]) -> Result<Vec<u8>> {
 
 fn os(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
-}
-
-/// Format `target` (a file or block device) with the data filesystem.
-pub fn mkfs_data(fs: DataFs, target: &Path, label: &str) -> Result<()> {
-    let mut a: Vec<OsString>;
-    let tool = match fs {
-        DataFs::Ext4 => {
-            a = os(&[
-                "-q",
-                "-t",
-                "ext4",
-                "-F",
-                "-m",
-                "0",
-                "-L",
-                label,
-                "-E",
-                "lazy_itable_init=1",
-            ]);
-            "mke2fs"
-        }
-        DataFs::Exfat => {
-            a = os(&["-L", label]);
-            "mkfs.exfat"
-        }
-        DataFs::Ntfs => {
-            a = os(&["-F", "-Q", "-L", label]);
-            "mkntfs"
-        }
-    };
-    a.push(target.into());
-    run(tool, &a).map(|_| ())
-}
-
-/// Format the EFI system partition as FAT32.
-pub fn mkfs_esp(target: &Path, label: &str) -> Result<()> {
-    let mut a = os(&["-F", "32", "-n", label]);
-    a.push(target.into());
-    run("mkfs.fat", &a).map(|_| ())
-}
-
-/// Copy every top-level entry of `src` into the root of the FAT image `spec`
-/// (`path` or `path@@byte-offset`).
-pub fn mcopy_dir(spec: &str, src: &Path) -> Result<()> {
-    let mut entries: Vec<_> = std::fs::read_dir(src)?.collect::<std::io::Result<Vec<_>>>()?;
-    entries.sort_by_key(|e| e.file_name());
-    for e in entries {
-        let mut a = os(&["-i", spec, "-s", "-o", "-Q"]);
-        a.push(e.path().into());
-        a.push("::/".into());
-        run("mcopy", &a)?;
-    }
-    Ok(())
-}
-
-/// Remove directories from a FAT image; missing ones are ignored.
-pub fn mdeltree(spec: &str, paths: &[&str]) {
-    for p in paths {
-        let mut a = os(&["-i", spec]);
-        a.push(format!("::/{p}").into());
-        let _ = run("mdeltree", &a);
-    }
-}
-
-/// Read a file out of a FAT image; `None` when it does not exist.
-pub fn mtype(spec: &str, path: &str) -> Option<Vec<u8>> {
-    let mut a = os(&["-i", spec]);
-    a.push(format!("::/{path}").into());
-    run("mtype", &a).ok()
 }
 
 /// Copy ISO files into a freshly formatted ext4 image or device under `/isos`.

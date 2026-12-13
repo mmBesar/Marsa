@@ -20,12 +20,15 @@ use marsa_core::theme;
 #[derive(Parser)]
 #[command(name = "marsa", version, about = "Put many Linux ISOs on one USB stick and boot any of them", long_about = None)]
 struct Cli {
+    /// Run without a command to be guided through making a stick
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// List the drives Marsa could install to
+    Drives,
     /// Create a bootable disk image file (test it in QEMU or virt-manager)
     Image {
         /// Image file to create
@@ -119,7 +122,7 @@ struct Common {
     /// Partition table
     #[arg(long, value_enum)]
     table: Option<TableArg>,
-    /// Data partition filesystem. ext4 works with every distro's initrd.
+    /// Data partition filesystem (only ext4 for now: every distro's initrd reads it)
     #[arg(long, value_enum)]
     fs: Option<FsArg>,
     /// EFI partition size in MiB
@@ -322,7 +325,27 @@ fn warn_missing(o: &Options) {
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let mut log = |m: &str| eprintln!("  {m}");
-    match cli.cmd {
+    let Some(cmd) = cli.cmd else { return wizard() };
+    match cmd {
+        Cmd::Drives => {
+            let devs = install::list_devices();
+            if devs.is_empty() {
+                println!("No drives found.");
+            }
+            for d in devs {
+                println!(
+                    "{:<12} {:>9}  {:<28} {}",
+                    d.path.display(),
+                    human(d.size_bytes),
+                    d.model,
+                    if d.usb || d.removable {
+                        "USB/removable"
+                    } else {
+                        "internal (needs --allow-fixed-disk)"
+                    }
+                );
+            }
+        }
         Cmd::Image {
             out,
             size,
@@ -418,6 +441,107 @@ fn run() -> Result<()> {
             arch,
         } => print!("{}", libvirt_xml(&image, &name, firmware, arch)?),
     }
+    Ok(())
+}
+
+fn default_common() -> Common {
+    Common {
+        table: None,
+        fs: None,
+        esp_size: 64,
+        config: None,
+        profiles: None,
+        assets: None,
+        theme: None,
+        accent: None,
+        title: None,
+        timeout: None,
+        default_iso: None,
+        serial: false,
+        extra_params: None,
+        strategy: None,
+        no_x86_64_efi: false,
+        no_arm64_efi: false,
+        no_bios: false,
+    }
+}
+
+fn ask(prompt: &str) -> Result<String> {
+    print!("{prompt}");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    io::stdin().lock().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
+/// Guided mode: `sudo marsa`.
+fn wizard() -> Result<()> {
+    println!("\n  ⚓ Marsa: make a USB stick you can copy ISOs to and boot them\n");
+    let o = build_options(&default_common(), None, Vec::new(), None)?;
+    println!(
+        "  Boot support on this stick: {}\n",
+        describe_targets(&o.targets)
+    );
+    let devs: Vec<_> = install::list_devices()
+        .into_iter()
+        .filter(|d| d.usb || d.removable)
+        .collect();
+    if devs.is_empty() {
+        bail!("no USB drive found. Plug one in and run marsa again.");
+    }
+    println!("  USB drives found:\n");
+    for (i, d) in devs.iter().enumerate() {
+        println!(
+            "   [{}] {:<10} {:>9}  {}",
+            i + 1,
+            d.path.display(),
+            human(d.size_bytes),
+            d.model
+        );
+    }
+    let pick = ask("\n  Which one? (number, or Enter to cancel): ")?;
+    if pick.is_empty() {
+        bail!("cancelled, nothing was changed");
+    }
+    let idx: usize = pick
+        .parse()
+        .ok()
+        .filter(|n| (1..=devs.len()).contains(n))
+        .ok_or_else(|| anyhow!("not a valid choice"))?;
+    let chosen = &devs[idx - 1];
+    let info = install::inspect_device(&chosen.path)?;
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .open(&info.path)
+        .is_err()
+    {
+        bail!(
+            "cannot write to {}. Run it with sudo: sudo marsa",
+            info.path.display()
+        );
+    }
+    println!(
+        "\n  EVERYTHING on {} ({}, {}) will be erased.",
+        info.path.display(),
+        info.model,
+        human(info.size_bytes)
+    );
+    if ask("  Type yes to continue: ")? != "yes" {
+        bail!("cancelled, nothing was changed");
+    }
+    println!();
+    let mut log = |m: &str| println!("  • {m}");
+    let r = install::install_device(&info, &o, false, &mut log)?;
+    println!(
+        "\n  ✔ Done. This stick boots: {}.",
+        describe_targets(&r.targets)
+    );
+    println!("  Unplug it and plug it back in, then copy your .iso files onto the");
+    println!(
+        "  partition named {} (any folder). Boot the stick and pick one.",
+        o.settings.scan.data_label
+    );
+    println!("  Secure Boot must be off for now.\n");
     Ok(())
 }
 

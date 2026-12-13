@@ -4,11 +4,14 @@ Marsa can write a **raw disk image** instead of a real stick. The image has the
 same partitions and boot files as a real USB drive, so what boots here boots there.
 
 ```sh
-# 1. build the boot files once (needs grub packages), or download them from a release
-scripts/build-boot-assets.sh assets
+# 1. make a 4 GiB test stick (no other tools needed)
+marsa image test.img --size 4G
 
-# 2. make a 4 GiB test stick with two ISOs inside (ext4 data partition)
-marsa image test.img --size 4G --iso ~/Downloads/ubuntu.iso --iso ~/Downloads/fedora.iso
+# 2. put ISOs on it: mount the image's data partition like a real stick
+sudo losetup -fP --show test.img          # prints e.g. /dev/loop0
+sudo mount /dev/loop0p1 /mnt && sudo cp ~/Downloads/*.iso /mnt/ && sudo umount /mnt
+sudo losetup -d /dev/loop0
+#    (or, if e2fsprogs is installed:  marsa image test.img --size 4G --iso a.iso --iso b.iso)
 
 # 3. let libvirt know about it
 marsa libvirt test.img --firmware uefi > marsa-test.xml
