@@ -6,7 +6,7 @@
 //! kernel creates later, no journal, no checksums. That is what a stick full of
 //! ISO files needs, and every distro kernel and initrd can mount it.
 
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::{Error, Result};
 
@@ -17,6 +17,9 @@ const ISIZE: u64 = 256;
 const ITABLE_BLOCKS: u64 = IPG * ISIZE / BS;
 const FIRST_INO: u32 = 11;
 const MIN_SIZE: u64 = 8 * 1024 * 1024;
+/// The top folder is open to everybody: it is a stick you carry between computers,
+/// and the user on the next machine must be able to copy ISOs without root.
+const ROOT_MODE: u16 = 0o040777;
 
 fn is_pow(mut n: u64, b: u64) -> bool {
     if n == 0 {
@@ -252,7 +255,7 @@ pub fn format<W: Write + Seek>(w: &mut W, size_bytes: u64, label: &str) -> Resul
     };
     let it0 = grps[0].it * BS;
     w.seek(SeekFrom::Start(it0 + ISIZE))?; // inode 2
-    w.write_all(&inode(0o040755, 3, root_blk))?;
+    w.write_all(&inode(ROOT_MODE, 3, root_blk))?;
     w.seek(SeekFrom::Start(it0 + (FIRST_INO as u64 - 1) * ISIZE))?; // inode 11
     w.write_all(&inode(0o040700, 2, lf_blk))?;
 
@@ -280,10 +283,45 @@ pub fn format<W: Write + Seek>(w: &mut W, size_bytes: u64, label: &str) -> Resul
     Ok(())
 }
 
+/// Make the top folder of an existing Marsa data partition writable by everybody
+/// (sticks made by version 0.1.0 had it root-only). Returns whether it changed.
+/// Only touches filesystems without metadata checksums, i.e. ones Marsa made.
+pub fn open_root_folder<T: Read + Write + Seek>(io: &mut T) -> Result<bool> {
+    let mut sb = [0u8; 1024];
+    io.seek(SeekFrom::Start(1024))?;
+    io.read_exact(&mut sb)?;
+    let u16at = |o: usize| u16::from_le_bytes([sb[o], sb[o + 1]]);
+    let u32at = |o: usize| u32::from_le_bytes([sb[o], sb[o + 1], sb[o + 2], sb[o + 3]]);
+    if u16at(56) != 0xEF53 || u32at(96) & 0x1_0000 != 0 || u32at(100) & 0x400 != 0 {
+        return Ok(false); // not ext, or has checksums we would have to recompute
+    }
+    let bs = 1024u64 << u32at(24);
+    let isize = u16at(88) as u64;
+    let first_data = u32at(20) as u64;
+    let mut gd = [0u8; 32];
+    io.seek(SeekFrom::Start((first_data + 1) * bs))?;
+    io.read_exact(&mut gd)?;
+    let itable = u32::from_le_bytes([gd[8], gd[9], gd[10], gd[11]]) as u64;
+    let off = itable * bs + isize; // inode 2
+    let mut mode = [0u8; 2];
+    io.seek(SeekFrom::Start(off))?;
+    io.read_exact(&mut mode)?;
+    let cur = u16::from_le_bytes(mode);
+    if cur & 0o170000 != 0o040000 {
+        return Ok(false); // not a directory: not what we expect, leave it alone
+    }
+    let new = (cur & !0o7777) | 0o0777;
+    if new == cur {
+        return Ok(false);
+    }
+    io.seek(SeekFrom::Start(off))?;
+    io.write_all(&new.to_le_bytes())?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
     use std::process::Command;
 
     #[test]
@@ -292,6 +330,29 @@ mod tests {
         assert_eq!(g.groups, 1);
         let g = geometry(2 * BPG * BS).unwrap();
         assert_eq!(g.groups, 2);
+    }
+
+    #[test]
+    fn root_folder_is_open_and_old_sticks_can_be_fixed() {
+        let size = 64 * 1024 * 1024;
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.as_file().set_len(size).unwrap();
+        format(f.as_file_mut(), size, "MARSA").unwrap();
+        // new sticks are already open
+        assert!(!open_root_folder(f.as_file_mut()).unwrap());
+        // simulate a 0.1.0 stick: root-only
+        let mut buf = vec![0u8; 8192];
+        f.as_file_mut().seek(SeekFrom::Start(0)).unwrap();
+        f.as_file_mut().read_exact(&mut buf).unwrap();
+        let itable = u32::from_le_bytes(buf[4096 + 8..4096 + 12].try_into().unwrap()) as u64;
+        f.as_file_mut()
+            .seek(SeekFrom::Start(itable * BS + ISIZE))
+            .unwrap();
+        f.as_file_mut()
+            .write_all(&0o040755u16.to_le_bytes())
+            .unwrap();
+        assert!(open_root_folder(f.as_file_mut()).unwrap());
+        assert!(!open_root_folder(f.as_file_mut()).unwrap());
     }
 
     #[test]
@@ -324,6 +385,5 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             );
         }
-        let _ = Cursor::new(Vec::<u8>::new());
     }
 }

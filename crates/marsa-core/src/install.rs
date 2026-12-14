@@ -558,6 +558,12 @@ pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<L
         stage.path(),
     )?;
     log("refreshed menu, theme and GRUB images on the EFI partition");
+    if let Some(data) = layout.find(PartKind::Data) {
+        let mut slice = Slice::new(&mut f, data.offset_bytes(), data.size_bytes());
+        if ext4::open_root_folder(&mut slice)? {
+            log("made the top folder of the data partition writable by everyone");
+        }
+    }
 
     if o.targets.bios {
         if let Some((lba, room)) = layout.bios_embed() {
