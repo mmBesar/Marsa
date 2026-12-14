@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "netboot-mini"
+name = "Network installer (Debian / Ubuntu mini.iso)"
+family = "debian"
+priority = 53
+status = "experimental"
+note = "mini.iso is a netboot image: its kernel and initrd do not need the ISO as install media, they fetch packages from a mirror. So the installer starts straight from the file; it needs a working network connection."
+
+[detect]
+all = ["/linux", "/initrd.gz"]
+none = ["/live", "/casper", "/install.amd/vmlinuz"]
+
+[boot]
+native_loopback = false
+kernel = "/linux"
+initrd = ["/initrd.gz"]
+params = "--- quiet"

@@ -57,7 +57,8 @@ Verified in QEMU (synthetic ISOs with a real kernel, in CI): Ubuntu/casper, Fedo
 | UEFI ARM64 | built and boot-tested in CI on an ARM64 runner (first runs; treat as unverified until it is green) |
 | Real distro ISOs | manual workflow provided; community testing welcome |
 | Fedora netinst/Everything (`anaconda`) | experimental |
-| Debian installer / netinst / `mini.iso` | planned (needs initrd injection); use Debian *live* ISOs for now |
+| Debian/Ubuntu `mini.iso` (netboot installer) | experimental: boots straight from the file, needs network |
+| Debian netinst / DVD installer | planned (needs initrd injection); use Debian *live* ISOs for now |
 | Windows ISOs | planned |
 | Secure Boot | **not supported yet** (unsigned GRUB; disable Secure Boot) |
 | GUI | planned |

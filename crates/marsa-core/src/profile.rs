@@ -126,6 +126,10 @@ const BUILTIN: &[(&str, &str)] = &[
         include_str!("../profiles/debian-installer.toml"),
     ),
     (
+        "netboot-mini.toml",
+        include_str!("../profiles/netboot-mini.toml"),
+    ),
+    (
         "fedora-live.toml",
         include_str!("../profiles/fedora-live.toml"),
     ),
