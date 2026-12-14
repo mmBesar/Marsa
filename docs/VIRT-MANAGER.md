@@ -23,7 +23,16 @@ virt-manager        # open "marsa-test" and start it
 * `--arch aarch64` prints a definition for an ARM64 VM (needs `qemu-system-aarch64`
   and AAVMF firmware, and an ARM64 `BOOTAA64.EFI` in the assets).
 * The disk is attached as a **removable USB disk**, exactly like a real stick.
-* Secure Boot must stay off (Marsa v0.1 does not sign its boot loader yet).
+* **Secure Boot must be off.** Marsa v0.1 does not sign its boot loader, so a Secure Boot
+  firmware shows `Access Denied` and the stick never starts. `marsa libvirt` already
+  switches it off. If you create the VM by hand in virt-manager, choose Firmware
+  `UEFI x86_64: …/OVMF_CODE.fd` (the one **without** `secboot`), or in the XML:
+  `<firmware><feature enabled="no" name="secure-boot"/></firmware>`.
+* **virt-manager normally uses the *system* connection.** Define the VM there:
+  `sudo virsh define marsa-test.xml` (plain `virsh` talks to a separate per-user
+  connection and will not show up in virt-manager). The qemu user usually cannot read
+  your home folder, so put the image in `/var/lib/libvirt/images/`.
+* Re-defining: `sudo virsh undefine --nvram marsa-test` removes an old definition first.
 * Add ISOs later without recreating: attach the image with `losetup -P`, mount
   the `MARSA` partition and copy files in; or just rebuild with `--iso`.
 * `marsa update test.img` refreshes menu, theme and boot files and keeps your ISOs.

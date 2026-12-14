@@ -439,7 +439,11 @@ fn run() -> Result<()> {
             name,
             firmware,
             arch,
-        } => print!("{}", libvirt_xml(&image, &name, firmware, arch)?),
+        } => {
+            print!("{}", libvirt_xml(&image, &name, firmware, arch)?);
+            eprintln!("note: Secure Boot is switched off in this VM definition (Marsa is not signed yet).");
+            eprintln!("note: for virt-manager's system connection use: sudo virsh define <file>, and keep the image in /var/lib/libvirt/images/");
+        }
     }
     Ok(())
 }
@@ -598,10 +602,35 @@ fn libvirt_xml(image: &Path, name: &str, fw: Firmware, arch: Arch) -> Result<Str
     {
         bail!("--name may only contain letters, digits, - and _");
     }
-    let (machine_arch, machine, os_extra, video, cpu) = match (arch, fw) {
-        (Arch::X86_64, Firmware::Uefi) => ("x86_64", "q35", "<loader readonly=\"yes\" type=\"pflash\">/usr/share/OVMF/OVMF_CODE_4M.fd</loader>\n    <nvram template=\"/usr/share/OVMF/OVMF_VARS_4M.fd\"/>", "virtio", "<cpu mode=\"host-passthrough\"/>"),
-        (Arch::X86_64, Firmware::Bios) => ("x86_64", "q35", "", "virtio", "<cpu mode=\"host-passthrough\"/>"),
-        (Arch::Aarch64, _) => ("aarch64", "virt", "<loader readonly=\"yes\" type=\"pflash\">/usr/share/AAVMF/AAVMF_CODE.fd</loader>\n    <nvram template=\"/usr/share/AAVMF/AAVMF_VARS.fd\"/>", "virtio", "<cpu mode=\"maximum\"/>"),
+    // Let libvirt pick the firmware files for this distro (their paths differ), but
+    // switch Secure Boot OFF: Marsa's boot loader is not signed yet, so a
+    // Secure-Boot firmware answers "Access Denied".
+    let uefi = "<firmware>\n      <feature enabled=\"no\" name=\"enrolled-keys\"/>\n      <feature enabled=\"no\" name=\"secure-boot\"/>\n    </firmware>";
+    let (machine_arch, machine, os_attr, os_extra, video, cpu) = match (arch, fw) {
+        (Arch::X86_64, Firmware::Uefi) => (
+            "x86_64",
+            "q35",
+            " firmware=\"efi\"",
+            uefi,
+            "virtio",
+            "<cpu mode=\"host-passthrough\"/>",
+        ),
+        (Arch::X86_64, Firmware::Bios) => (
+            "x86_64",
+            "q35",
+            "",
+            "",
+            "virtio",
+            "<cpu mode=\"host-passthrough\"/>",
+        ),
+        (Arch::Aarch64, _) => (
+            "aarch64",
+            "virt",
+            " firmware=\"efi\"",
+            uefi,
+            "virtio",
+            "<cpu mode=\"maximum\"/>",
+        ),
     };
     let type_dom = if matches!(arch, Arch::X86_64) {
         "kvm"
@@ -618,7 +647,7 @@ fn libvirt_xml(image: &Path, name: &str, fw: Firmware, arch: Arch) -> Result<Str
   <name>{name}</name>
   <memory unit="MiB">2048</memory>
   <vcpu>2</vcpu>
-  <os>
+  <os{os_attr}>
     <type arch="{machine_arch}" machine="{machine}">hvm</type>
     {os_extra}
   </os>
