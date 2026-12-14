@@ -401,8 +401,8 @@ fn partitions_visible(name: &str, layout: &Layout) -> bool {
 /// Best effort: the data is already on the device either way.
 fn reread_partitions(dev: &File, name: &str, layout: &Layout) {
     use std::os::unix::io::AsRawFd;
-    const BLKRRPART: libc::c_ulong = 0x125F;
-    const BLKPG: libc::c_ulong = 0x1269;
+    const BLKRRPART: libc::Ioctl = 0x125F;
+    const BLKPG: libc::Ioctl = 0x1269;
     let fd = dev.as_raw_fd();
     // SAFETY: plain ioctls on an open block device file descriptor; the structs
     // match the kernel's `blkpg_ioctl_arg` / `blkpg_partition` layout.
