@@ -270,23 +270,34 @@ fn sys_read(name: &str, rel: &str) -> Option<String> {
         .map(|s| s.trim().to_string())
 }
 
-/// Refuse when the disk or any of its partitions is mounted.
-pub fn check_not_mounted(path: &Path) -> Result<()> {
+/// Names of the mounted entries that belong to this disk: the disk itself
+/// (`None`) or its partitions (`Some(number)`).
+fn mounted_parts(path: &Path) -> Vec<(String, Option<u32>)> {
     let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
     let p = path.to_string_lossy();
+    let mut out = Vec::new();
     for line in mounts.lines() {
         let src = line.split_whitespace().next().unwrap_or("");
-        let is_part = src.strip_prefix(p.as_ref()).is_some_and(|r| {
+        if src == p {
+            out.push((src.to_string(), None));
+        } else if let Some(r) = src.strip_prefix(p.as_ref()) {
             let r = r.strip_prefix('p').unwrap_or(r);
-            !r.is_empty() && r.chars().all(|c| c.is_ascii_digit())
-        });
-        if src == p || is_part {
-            return Err(Error::Refused(format!(
-                "{src} is mounted; unmount it first (your file manager may have mounted it)"
-            )));
+            if let Ok(n) = r.parse::<u32>() {
+                out.push((src.to_string(), Some(n)));
+            }
         }
     }
-    Ok(())
+    out
+}
+
+/// Refuse when the disk or any of its partitions is mounted.
+pub fn check_not_mounted(path: &Path) -> Result<()> {
+    match mounted_parts(path).first() {
+        Some((src, _)) => Err(Error::Refused(format!(
+            "{src} is mounted; unmount it first (your file manager may have mounted it)"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Disks the user might want to install to: USB and removable ones first.
@@ -546,10 +557,25 @@ pub fn read_installed_settings(target: &Path) -> Result<Option<Settings>> {
 pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<Layout> {
     check_assets(o)?;
     let (mut f, layout, is_dev) = open_target(target)?;
-    if is_dev {
-        check_not_mounted(target)?;
-    }
     let esp = esp_of(&layout)?;
+    let mut data_mounted = false;
+    if is_dev {
+        // Only what update rewrites has to be unmounted: the EFI partition (and the
+        // whole disk). The data partition with your ISOs may stay mounted.
+        for (src, part) in mounted_parts(target) {
+            if part.is_none() || part == Some(esp.index as u32) {
+                return Err(Error::Refused(format!(
+                    "{src} is mounted; unmount it first (your file manager may have mounted it)"
+                )));
+            }
+            if layout
+                .find(PartKind::Data)
+                .is_some_and(|d| part == Some(d.index as u32))
+            {
+                data_mounted = true;
+            }
+        }
+    }
     let stage = tempfile::tempdir()?;
     stage_esp(o, stage.path())?;
     fat::replace(
@@ -558,7 +584,9 @@ pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<L
         stage.path(),
     )?;
     log("refreshed menu, theme and GRUB images on the EFI partition");
-    if let Some(data) = layout.find(PartKind::Data) {
+    if data_mounted {
+        log("the data partition is mounted, so its permissions were left alone (if you cannot copy files without sudo, run: chmod 777 on the mounted MARSA folder once)");
+    } else if let Some(data) = layout.find(PartKind::Data) {
         let mut slice = Slice::new(&mut f, data.offset_bytes(), data.size_bytes());
         if ext4::open_root_folder(&mut slice)? {
             log("made the top folder of the data partition writable by everyone");

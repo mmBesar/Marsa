@@ -57,8 +57,8 @@ enum Cmd {
     },
     /// Refresh boot files and menu on an existing stick or image; ISOs are kept
     Update {
-        /// Disk or image file made by Marsa
-        target: PathBuf,
+        /// Disk or image file made by Marsa (leave out to pick from the connected sticks)
+        target: Option<PathBuf>,
         /// Re-use the settings stored on the stick, only changing what you pass
         #[command(flatten)]
         common: Common,
@@ -394,6 +394,10 @@ fn run() -> Result<()> {
             );
         }
         Cmd::Update { target, common } => {
+            let target = match target {
+                Some(t) => t,
+                None => pick_marsa_stick()?,
+            };
             let existing = install::read_installed_settings(&target).ok().flatten();
             let table_hint = {
                 let mut f = File::open(&target)?;
@@ -446,6 +450,32 @@ fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Find the connected USB drives that carry Marsa and let the user choose.
+fn pick_marsa_stick() -> Result<PathBuf> {
+    let sticks: Vec<_> = install::list_devices()
+        .into_iter()
+        .filter(|d| d.usb || d.removable)
+        .filter(|d| matches!(install::read_installed_settings(&d.path), Ok(Some(_))))
+        .collect();
+    match sticks.len() {
+        0 => bail!("no Marsa stick found. Plug it in (and run with sudo so the drives can be read), or give the device: marsa update /dev/sdX"),
+        1 => {
+            let d = &sticks[0];
+            println!("Found your Marsa stick: {} ({}, {})", d.path.display(), d.model, human(d.size_bytes));
+            Ok(d.path.clone())
+        }
+        _ => {
+            println!("Marsa sticks found:\n");
+            for (i, d) in sticks.iter().enumerate() {
+                println!("   [{}] {:<10} {:>9}  {}", i + 1, d.path.display(), human(d.size_bytes), d.model);
+            }
+            let pick = ask("\n  Which one? (number): ")?;
+            let idx: usize = pick.parse().ok().filter(|n| (1..=sticks.len()).contains(n)).ok_or_else(|| anyhow!("not a valid choice"))?;
+            Ok(sticks[idx - 1].path.clone())
+        }
+    }
 }
 
 fn default_common() -> Common {
