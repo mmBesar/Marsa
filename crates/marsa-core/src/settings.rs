@@ -85,7 +85,7 @@ impl Default for MenuSettings {
             title: "Marsa".into(),
             theme: "catppuccin-mocha".into(),
             accent: String::new(),
-            timeout: 10,
+            timeout: -1,
             default_iso: String::new(),
             serial: false,
             serial_speed: 115_200,
