@@ -14,7 +14,7 @@ W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
   --serial --timeout 1 --default-iso /isos/ubuntu-test.iso --extra-params "console=ttyAMA0 console=ttyS0"
 cp /usr/share/AAVMF/AAVMF_VARS.fd "$W/vars.fd"
 ACCEL=tcg; [ -w /dev/kvm ] && ACCEL=kvm
-timeout 600 qemu-system-aarch64 -M virt -accel "$ACCEL" -cpu max -m 2G -display none -serial "file:$W/serial.log" -no-reboot \
+timeout 600 qemu-system-aarch64 -M virt -accel "$ACCEL" -cpu max -m 2G -nic none -display none -serial "file:$W/serial.log" -no-reboot \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd -drive if=pflash,format=raw,file="$W/vars.fd" \
   -drive if=none,id=u,format=raw,file="$W/s.img" -device qemu-xhci -device usb-storage,drive=u,bootindex=1 || true
 if grep -aq MARSA-TEST-OK "$W/serial.log"; then
