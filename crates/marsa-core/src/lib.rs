@@ -11,6 +11,7 @@
 pub mod assets;
 pub mod bios;
 pub mod blockio;
+pub mod capacity;
 pub mod error;
 pub mod ext4;
 pub mod fat;

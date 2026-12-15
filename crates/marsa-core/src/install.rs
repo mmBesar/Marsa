@@ -13,7 +13,7 @@ use crate::partition::{self, DataFs, Layout, PartKind, Table, SECTOR};
 use crate::profile::ProfileSet;
 use crate::secureboot::{self, SbKey};
 use crate::settings::Settings;
-use crate::{bios, ext4, fat, grubgen, theme, tools, Error, Result};
+use crate::{bios, capacity, ext4, fat, grubgen, theme, tools, Error, Result};
 
 pub const ESP_LABEL: &str = "MARSAEFI";
 
@@ -60,6 +60,8 @@ pub struct Options {
     /// ISOs to copy onto the stick while creating it (ext4 only).
     pub isos: Vec<PathBuf>,
     pub secure_boot: SbChoice,
+    /// Write and read back test blocks over the whole stick first, to catch fake-capacity drives.
+    pub check_capacity: bool,
 }
 
 /// Write one CPU type's EFI boot files into `boot`. With a key: Microsoft-signed
@@ -567,6 +569,23 @@ fn reread_partitions(dev: &File, name: &str, layout: &Layout) {
     }
 }
 
+/// Fake-capacity test (see `capacity.rs`). The device is about to be erased anyway.
+fn check_real_capacity(info: &DeviceInfo, log: &mut dyn FnMut(&str)) -> Result<()> {
+    log("checking that the drive really has the space it reports (a few seconds)");
+    let mut dev = OpenOptions::new().read(true).write(true).open(&info.path)?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1);
+    capacity::check(
+        &mut dev,
+        info.size_bytes,
+        nonce,
+        &mut |f| capacity::flush_device(f),
+        &mut |_, _| {},
+    )
+}
+
 /// Erase and install Marsa on a whole device. The caller must already have
 /// confirmed with the user; this function re-checks the safety rules.
 pub fn install_device(
@@ -589,6 +608,9 @@ pub fn install_device(
     }
     check_assets(o)?;
     check_not_mounted(&info.path)?;
+    if o.check_capacity && !is_loop {
+        check_real_capacity(info, log)?;
+    }
     let key = prepare_key(o, log)?;
     let layout = Layout::plan(info.size_bytes, o.table, o.fs, o.esp_mib)?;
     log(&format!(

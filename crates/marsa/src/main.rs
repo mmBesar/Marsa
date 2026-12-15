@@ -175,6 +175,9 @@ struct Common {
     /// Make the stick work with UEFI Secure Boot turned on (default: on; `update` keeps what the stick has)
     #[arg(long, value_enum)]
     secure_boot: Option<OnOff>,
+    /// Do not test the drive for fake capacity before erasing it
+    #[arg(long)]
+    skip_capacity_check: bool,
     /// Do not install the x86_64 UEFI boot loader
     #[arg(long)]
     no_x86_64_efi: bool,
@@ -312,6 +315,7 @@ fn build_options(
         targets,
         isos,
         secure_boot,
+        check_capacity: !c.skip_capacity_check,
     })
 }
 
@@ -584,6 +588,7 @@ fn default_common() -> Common {
         extra_params: None,
         strategy: None,
         secure_boot: None,
+        skip_capacity_check: false,
         no_x86_64_efi: false,
         no_arm64_efi: false,
         no_bios: false,
