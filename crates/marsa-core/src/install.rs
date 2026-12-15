@@ -389,34 +389,221 @@ fn sys_read(name: &str, rel: &str) -> Option<String> {
         .map(|s| s.trim().to_string())
 }
 
-/// Names of the mounted entries that belong to this disk: the disk itself
-/// (`None`) or its partitions (`Some(number)`).
-fn mounted_parts(path: &Path) -> Vec<(String, Option<u32>)> {
+/// One mounted file system that lives on the disk being worked on.
+#[derive(Debug, Clone)]
+struct Mounted {
+    /// Device node, for example `/dev/sdc1`.
+    src: String,
+    /// Partition number, `None` when the whole disk is mounted.
+    part: Option<u32>,
+    dir: PathBuf,
+    fstype: String,
+}
+
+/// `/proc/mounts` writes spaces, tabs and backslashes as octal escapes (`\040`).
+fn unescape_mount(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\'
+            && i + 3 < b.len()
+            && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c))
+        {
+            let v = (b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0');
+            out.push(v);
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The mounted entries that belong to this disk: the disk itself or its partitions.
+fn mounted_parts(path: &Path) -> Vec<Mounted> {
     let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
     let p = path.to_string_lossy();
     let mut out = Vec::new();
     for line in mounts.lines() {
-        let src = line.split_whitespace().next().unwrap_or("");
-        if src == p {
-            out.push((src.to_string(), None));
+        let mut it = line.split_whitespace();
+        let src = it.next().unwrap_or("");
+        let dir = it.next().unwrap_or("");
+        let fstype = it.next().unwrap_or("").to_string();
+        let part = if src == p {
+            Some(None)
         } else if let Some(r) = src.strip_prefix(p.as_ref()) {
             let r = r.strip_prefix('p').unwrap_or(r);
-            if let Ok(n) = r.parse::<u32>() {
-                out.push((src.to_string(), Some(n)));
-            }
+            r.parse::<u32>().ok().map(Some)
+        } else {
+            None
+        };
+        if let Some(part) = part {
+            out.push(Mounted {
+                src: src.to_string(),
+                part,
+                dir: PathBuf::from(unescape_mount(dir)),
+                fstype,
+            });
         }
     }
     out
 }
 
-/// Refuse when the disk or any of its partitions is mounted.
-pub fn check_not_mounted(path: &Path) -> Result<()> {
-    match mounted_parts(path).first() {
-        Some((src, _)) => Err(Error::Refused(format!(
-            "{src} is mounted; unmount it first (your file manager may have mounted it)"
+/// Folders that belong to the running system. A real USB stick is never mounted
+/// there, so if one of these shows up the "disk" is not what the user thinks.
+fn is_system_dir(d: &Path) -> bool {
+    const SYSTEM: [&str; 12] = [
+        "/",
+        "/boot",
+        "/boot/efi",
+        "/efi",
+        "/home",
+        "/usr",
+        "/var",
+        "/etc",
+        "/nix",
+        "/opt",
+        "/srv",
+        "/root",
+    ];
+    SYSTEM.iter().any(|s| d == Path::new(s))
+}
+
+/// Unmount the given entries (desktops mount new sticks on their own, and the
+/// user should not have to undo that). Only entries on the target disk are ever
+/// passed in. Fails with a clear message when a program is still using one.
+fn unmount_entries(
+    path: &Path,
+    only: &dyn Fn(&Mounted) -> bool,
+    log: &mut dyn FnMut(&str),
+) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    for _ in 0..3 {
+        let list: Vec<Mounted> = mounted_parts(path)
+            .into_iter()
+            .filter(|m| only(m))
+            .collect();
+        if list.is_empty() {
+            return Ok(());
+        }
+        for m in list.iter().rev() {
+            if is_system_dir(&m.dir) {
+                return Err(Error::Refused(format!(
+                    "{} is mounted at {}, which is part of the running system. Marsa will not touch it",
+                    m.src,
+                    m.dir.display()
+                )));
+            }
+            let c = std::ffi::CString::new(m.dir.as_os_str().as_bytes())
+                .map_err(|_| Error::Refused("odd mount point name".into()))?;
+            // SAFETY: umount2 on a valid NUL-terminated path; flags 0 is a plain,
+            // non-forced unmount that fails with EBUSY instead of cutting off users.
+            let rc = unsafe { libc::umount2(c.as_ptr(), 0) };
+            if rc != 0 {
+                let e = std::io::Error::last_os_error();
+                return Err(Error::Refused(format!(
+                    "could not unmount {} from {} ({e}). A program is probably still using it: close its windows or terminals and try again",
+                    m.src,
+                    m.dir.display()
+                )));
+            }
+            log(&format!("unmounted {} (was at {})", m.src, m.dir.display()));
+        }
+    }
+    match mounted_parts(path).into_iter().find(|m| only(m)) {
+        Some(m) => Err(Error::Refused(format!(
+            "{} keeps getting mounted again by your desktop; unmount it and try again",
+            m.src
         ))),
         None => Ok(()),
     }
+}
+
+/// What is on a drive now, shown before anything is erased.
+#[derive(Debug, Clone)]
+pub struct Occupant {
+    pub node: String,
+    pub label: Option<String>,
+    pub fstype: Option<String>,
+    pub size_bytes: u64,
+    pub used_bytes: Option<u64>,
+    pub mounted_at: Option<PathBuf>,
+}
+
+/// Names in `/dev/disk/by-label` escape odd bytes as `\xNN`.
+fn unescape_hex(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 3 < b.len() && b[i + 1] == b'x' {
+            if let Ok(v) = u8::from_str_radix(&s[i + 2..i + 4], 16) {
+                out.push(v);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn label_of(node: &Path) -> Option<String> {
+    for e in std::fs::read_dir("/dev/disk/by-label").ok()?.flatten() {
+        if e.path().canonicalize().ok().as_deref() == Some(node) {
+            return Some(unescape_hex(&e.file_name().to_string_lossy()));
+        }
+    }
+    None
+}
+
+#[allow(clippy::unnecessary_cast)]
+fn used_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statvfs fills a zeroed struct for a valid NUL-terminated path.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(c.as_ptr(), &mut st) };
+    if rc != 0 {
+        return None;
+    }
+    let frsize = st.f_frsize as u64;
+    Some((st.f_blocks as u64).saturating_sub(st.f_bfree as u64) * frsize)
+}
+
+/// The partitions on a disk, with label, file system and how full they are.
+pub fn occupants(info: &DeviceInfo) -> Vec<Occupant> {
+    let mounts = mounted_parts(&info.path);
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(format!("/sys/block/{}", info.name)) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().to_string();
+        if !n.starts_with(&info.name) || !e.path().join("partition").exists() {
+            continue;
+        }
+        let node = PathBuf::from(format!("/dev/{n}"));
+        let size_bytes = std::fs::read_to_string(e.path().join("size"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+            * 512;
+        let m = mounts.iter().find(|m| Path::new(&m.src) == node);
+        out.push(Occupant {
+            label: label_of(&node),
+            fstype: m.map(|m| m.fstype.clone()),
+            used_bytes: m.and_then(|m| used_bytes(&m.dir)),
+            mounted_at: m.map(|m| m.dir.clone()),
+            size_bytes,
+            node: n,
+        });
+    }
+    out.sort_by(|a, b| a.node.cmp(&b.node));
+    out
 }
 
 /// Disks the user might want to install to: USB and removable ones first.
@@ -458,7 +645,7 @@ pub fn list_devices() -> Vec<DeviceInfo> {
     out
 }
 
-/// Look at a block device and refuse anything that is not a whole, unmounted disk.
+/// Look at a block device and refuse anything that is not a whole disk.
 pub fn inspect_device(dev: &Path) -> Result<DeviceInfo> {
     let path = dev
         .canonicalize()
@@ -481,7 +668,6 @@ pub fn inspect_device(dev: &Path) -> Result<DeviceInfo> {
             path.display()
         )));
     }
-    check_not_mounted(&path)?;
     let size_bytes = sys_read(&name, "size")
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0)
@@ -571,19 +757,39 @@ fn reread_partitions(dev: &File, name: &str, layout: &Layout) {
 
 /// Fake-capacity test (see `capacity.rs`). The device is about to be erased anyway.
 fn check_real_capacity(info: &DeviceInfo, log: &mut dyn FnMut(&str)) -> Result<()> {
-    log("checking that the drive really has the space it reports (a few seconds)");
+    log("checking that the drive really has the space it reports (about a minute on slow drives)");
     let mut dev = OpenOptions::new().read(true).write(true).open(&info.path)?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(1);
-    capacity::check(
+    let started = std::time::Instant::now();
+    let mut last = started;
+    let cov = capacity::check(
         &mut dev,
         info.size_bytes,
         nonce,
         &mut |f| capacity::flush_device(f),
-        &mut |_, _| {},
-    )
+        &mut |phase, done, total| {
+            if last.elapsed() >= std::time::Duration::from_secs(5) {
+                last = std::time::Instant::now();
+                log(&format!(
+                    "still {phase}: {done} of {total} spots, {} s so far (this drive is slow)",
+                    started.elapsed().as_secs()
+                ));
+            }
+        },
+        capacity::DEFAULT_BUDGET,
+    )?;
+    if cov.checked < cov.total {
+        log(&format!(
+            "this drive is slow, so {} of {} test spots were checked: no sign of a fake, but it was a shorter test",
+            cov.checked, cov.total
+        ));
+    } else {
+        log("the drive holds the space it reports");
+    }
+    Ok(())
 }
 
 /// Erase and install Marsa on a whole device. The caller must already have
@@ -607,7 +813,9 @@ pub fn install_device(
         ));
     }
     check_assets(o)?;
-    check_not_mounted(&info.path)?;
+    // Desktops mount new sticks by themselves. The user already agreed to erase
+    // this drive, so unmount it for them instead of asking them to.
+    unmount_entries(&info.path, &|_| true, log)?;
     if o.check_capacity && !is_loop {
         check_real_capacity(info, log)?;
     }
@@ -713,18 +921,16 @@ pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<L
     if is_dev {
         // Only what update rewrites has to be unmounted: the EFI partition (and the
         // whole disk). The data partition with your ISOs may stay mounted.
-        for (src, part) in mounted_parts(target) {
-            if part.is_none() || part == Some(esp.index as u32) {
-                return Err(Error::Refused(format!(
-                    "{src} is mounted; unmount it first (your file manager may have mounted it)"
-                )));
-            }
-            if layout
-                .find(PartKind::Data)
-                .is_some_and(|d| part == Some(d.index as u32))
-            {
-                data_mounted = true;
-            }
+        let esp_idx = esp.index as u32;
+        unmount_entries(
+            target,
+            &|m| m.part.is_none() || m.part == Some(esp_idx),
+            log,
+        )?;
+        if let Some(d) = layout.find(PartKind::Data) {
+            data_mounted = mounted_parts(target)
+                .iter()
+                .any(|m| m.part == Some(d.index as u32));
         }
     }
     // Which signing key (if any) this update uses.
@@ -810,4 +1016,34 @@ pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<L
         }
     }
     Ok(layout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mount_paths_are_unescaped() {
+        assert_eq!(
+            unescape_mount("/run/media/me/My\\040Stick"),
+            "/run/media/me/My Stick"
+        );
+        assert_eq!(unescape_mount("/plain"), "/plain");
+        assert_eq!(unescape_mount("/odd\\0"), "/odd\\0");
+    }
+
+    #[test]
+    fn label_names_are_unescaped() {
+        assert_eq!(unescape_hex("My\\x20Stick"), "My Stick");
+        assert_eq!(unescape_hex("SDU32"), "SDU32");
+    }
+
+    #[test]
+    fn system_folders_are_never_unmounted() {
+        for d in ["/", "/boot", "/boot/efi", "/home", "/usr"] {
+            assert!(is_system_dir(Path::new(d)), "{d}");
+        }
+        assert!(!is_system_dir(Path::new("/run/media/me/SDU32")));
+        assert!(!is_system_dir(Path::new("/mnt/test")));
+    }
 }

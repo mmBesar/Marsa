@@ -39,7 +39,7 @@ No stick handy? Make a disk image and boot it in virt-manager or QEMU:
 ./marsa-linux-x86_64 libvirt test.img | virsh define /dev/stdin     # then open virt-manager
 ```
 
-Details: [docs/VIRT-MANAGER.md](docs/VIRT-MANAGER.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROFILES.md](docs/PROFILES.md).
+Which ISOs boot: [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). Details: [docs/VIRT-MANAGER.md](docs/VIRT-MANAGER.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROFILES.md](docs/PROFILES.md).
 
 | Command | What it does |
 |---|---|

@@ -448,6 +448,7 @@ fn run() -> Result<()> {
                 info.model,
                 human(info.size_bytes)
             );
+            print_contents(&info, "");
             if !yes {
                 print!("Type the device name ({}) to continue: ", info.name);
                 io::stdout().flush()?;
@@ -603,6 +604,37 @@ fn ask(prompt: &str) -> Result<String> {
     Ok(line.trim().to_string())
 }
 
+/// Show what is on the drive before it is erased, so a wrong pick is easy to spot.
+fn print_contents(info: &install::DeviceInfo, indent: &str) {
+    let parts = install::occupants(info);
+    if parts.is_empty() {
+        println!("{indent}Right now it has no partitions (it looks empty).");
+        return;
+    }
+    println!("{indent}What is on it right now:");
+    for p in &parts {
+        let mut line = format!("{indent}  {:<7}", p.node);
+        line.push_str(&format!(
+            " {:<14}",
+            p.label.clone().unwrap_or_else(|| "(no name)".into())
+        ));
+        line.push_str(&format!(" {:>9}", human(p.size_bytes)));
+        if let Some(u) = p.used_bytes {
+            line.push_str(&format!("  {} used", human(u)));
+        }
+        if let Some(fs) = &p.fstype {
+            line.push_str(&format!("  [{fs}]"));
+        }
+        println!("{line}");
+        if let Some(d) = &p.mounted_at {
+            println!(
+                "{indent}          open in your file manager at {}; Marsa will close it for you",
+                d.display()
+            );
+        }
+    }
+}
+
 /// Guided mode: `sudo marsa`.
 fn wizard() -> Result<()> {
     println!("\n  ⚓ Marsa: make a USB stick you can copy ISOs to and boot them\n");
@@ -674,6 +706,7 @@ fn wizard() -> Result<()> {
         info.model,
         human(info.size_bytes)
     );
+    print_contents(&info, "  ");
     if ask("  Type yes to continue: ")? != "yes" {
         bail!("cancelled, nothing was changed");
     }
