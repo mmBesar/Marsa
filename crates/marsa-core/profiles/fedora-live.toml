@@ -15,4 +15,5 @@ none = ["/casper", "/live"]
 native_loopback = false
 kernel = "/images/pxeboot/vmlinuz|/isolinux/vmlinuz"
 initrd = ["/images/pxeboot/initrd.img|/isolinux/initrd.img"]
+discover = true
 params = "root=live:CDLABEL=${label} rd.live.image iso-scan/filename=${iso} quiet"

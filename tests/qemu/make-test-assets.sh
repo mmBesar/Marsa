@@ -35,9 +35,13 @@ ubuntu()  { mkdir -p "$1/casper"; cp "$KERNEL" "$1/casper/vmlinuz"; cp "$W/initr
 fedora()  { mkdir -p "$1/LiveOS" "$1/images/pxeboot"; echo x > "$1/LiveOS/squashfs.img"; cp "$KERNEL" "$1/images/pxeboot/vmlinuz"; cp "$W/initrd.img" "$1/images/pxeboot/initrd.img"; }
 arch()    { mkdir -p "$1/arch/boot/x86_64"; cp "$KERNEL" "$1/arch/boot/x86_64/vmlinuz-linux"; cp "$W/initrd.img" "$1/arch/boot/x86_64/initramfs-linux.img"; }
 debian()  { mkdir -p "$1/live"; cp "$KERNEL" "$1/live/vmlinuz-6.1.0-test"; cp "$W/initrd.img" "$1/live/initrd.img-6.1.0-test"; }
+fedoraalt() { mkdir -p "$1/LiveOS" "$1/boot"; echo x > "$1/LiveOS/squashfs.img"; cp "$KERNEL" "$1/boot/vmlinuz-6.99.1-test"; cp "$W/initrd.img" "$1/boot/initramfs-6.99.1-test.img"; }
+void()    { mkdir -p "$1/LiveOS" "$1/boot"; echo x > "$1/LiveOS/squashfs.img"; cp "$KERNEL" "$1/boot/vmlinuz"; cp "$W/initrd.img" "$1/boot/initrd"; }
 minisim() { cp "$KERNEL" "$1/linux"; cp "$W/initrd.img" "$1/initrd.gz"; mkdir -p "$1/isolinux"; echo x > "$1/isolinux/isolinux.cfg"; }
 mk ubuntu-test UBUNTU_TEST ubuntu
 mk mini-test MINI_TEST minisim
 mk fedora-test FEDORA_TEST fedora
+mk fedoraalt-test FEDORA_ALT fedoraalt
+mk void-test VOID_LIVE void
 mk arch-test ARCH_TEST arch
 mk debian-test DEBIAN_TEST debian

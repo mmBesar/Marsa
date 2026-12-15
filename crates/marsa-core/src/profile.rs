@@ -80,6 +80,10 @@ pub struct Boot {
     /// Kernel command line template.
     #[serde(default)]
     pub params: String,
+    /// When the paths above are not in the ISO, look for a kernel and an initrd
+    /// in the usual places (see `DISCOVER_DIRS`). Needs exactly one initrd item.
+    #[serde(default)]
+    pub discover: bool,
 }
 
 fn yes() -> bool {
@@ -113,7 +117,26 @@ fn default_priority() -> i32 {
 pub struct Resolved {
     pub kernel: String,
     pub initrds: Vec<String>,
+    /// Found by searching the usual places, not at the profile's own paths.
+    pub discovered: bool,
 }
+
+/// Directories searched when a profile has `discover = true`, in this order.
+/// The GRUB script generated in `grubgen.rs` searches the same list.
+pub const DISCOVER_DIRS: &[&str] = &[
+    "/images/pxeboot",
+    "/boot",
+    "/boot/x86_64",
+    "/boot/aarch64",
+    "/boot/x86_64/loader",
+    "/boot/aarch64/loader",
+    "/isolinux",
+    "/live",
+    "/casper",
+    "/images",
+];
+pub const DISCOVER_KERNELS: &[&str] = &["vmlinuz*", "bzImage*", "linux"];
+pub const DISCOVER_INITRDS: &[&str] = &["initrd*", "initramfs*"];
 
 const BUILTIN: &[(&str, &str)] = &[
     ("ubuntu.toml", include_str!("../profiles/ubuntu.toml")),
@@ -207,6 +230,9 @@ impl Profile {
                     })?;
                 }
             }
+            if b.discover && (b.initrd.len() != 1 || b.initrd[0].ends_with('?')) {
+                return bad("discover = true needs exactly one required initrd item".into());
+            }
             check_params(&b.params)
                 .map_err(|m| Error::Profile(format!("profile `{}`: params: {m}", self.id)))?;
         } else if self.status != Status::Planned {
@@ -260,6 +286,26 @@ impl Profile {
         if b.native_only || b.kernel.is_empty() {
             return Ok(None);
         }
+        if let Some(r) = self.resolve_declared(iso, b)? {
+            return Ok(Some(r));
+        }
+        if b.discover {
+            if let Some((kernel, initrd)) = discover_boot_files(iso)? {
+                return Ok(Some(Resolved {
+                    kernel,
+                    initrds: vec![initrd],
+                    discovered: true,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn resolve_declared<R: Read + Seek>(
+        &self,
+        iso: &mut Iso<R>,
+        b: &Boot,
+    ) -> Result<Option<Resolved>> {
         let Some(kernel) = first_existing(iso, &b.kernel)? else {
             return Ok(None);
         };
@@ -275,8 +321,78 @@ impl Profile {
                 None => return Ok(None),
             }
         }
-        Ok(Some(Resolved { kernel, initrds }))
+        Ok(Some(Resolved {
+            kernel,
+            initrds,
+            discovered: false,
+        }))
     }
+}
+
+fn first_file_matching<R: Read + Seek>(
+    iso: &mut Iso<R>,
+    dir: &str,
+    patterns: &[&str],
+) -> Result<Option<String>> {
+    for pat in patterns {
+        for path in iso.glob(&format!("{dir}/{pat}"))? {
+            if iso.lookup(&path)?.is_some_and(|e| !e.is_dir) {
+                return Ok(Some(path));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Look for a kernel and an initrd side by side in the usual places. This is
+/// what the generated GRUB script does at boot (`marsa_discover`).
+pub fn discover_boot_files<R: Read + Seek>(iso: &mut Iso<R>) -> Result<Option<(String, String)>> {
+    for dir in DISCOVER_DIRS {
+        let k = first_file_matching(iso, dir, DISCOVER_KERNELS)?;
+        let i = first_file_matching(iso, dir, DISCOVER_INITRDS)?;
+        if let (Some(k), Some(i)) = (k, i) {
+            return Ok(Some((k, i)));
+        }
+    }
+    Ok(None)
+}
+
+/// Files in the ISO whose names look like a kernel, an initrd or a loopback
+/// config (down to three folders deep), for diagnosing an ISO nobody knows yet.
+pub fn boot_file_candidates<R: Read + Seek>(iso: &mut Iso<R>) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let Some(root) = iso.lookup("/")? else {
+        return Ok(out);
+    };
+    let mut queue = vec![("".to_string(), root, 0usize)];
+    let mut seen = 0usize;
+    while let Some((path, dir, depth)) = queue.pop() {
+        for e in iso.list_dir(&dir)? {
+            seen += 1;
+            if seen > 5000 || out.len() >= 30 {
+                return Ok(out);
+            }
+            let full = format!("{path}/{}", e.name);
+            if e.is_dir {
+                if depth < 3 && !e.name.eq_ignore_ascii_case("LiveOS") {
+                    queue.push((full, e, depth + 1));
+                }
+                continue;
+            }
+            let l = e.name.to_ascii_lowercase();
+            if l.starts_with("vmlinuz")
+                || l.starts_with("bzimage")
+                || l == "linux"
+                || l.starts_with("initrd")
+                || l.starts_with("initramfs")
+                || l == "loopback.cfg"
+            {
+                out.push(full);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 fn first_existing<R: Read + Seek>(iso: &mut Iso<R>, alternatives: &str) -> Result<Option<String>> {

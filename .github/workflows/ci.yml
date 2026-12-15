@@ -108,7 +108,7 @@ jobs:
       - name: Boot matrix, using only the built-in boot files
         run: |
           tests/qemu/make-test-assets.sh /tmp/kroot/boot/vmlinuz-6.8.0-31-generic /tmp/isos
-          for mode in uefi bios; do for t in gpt mbr; do for d in ubuntu fedora arch debian mini; do
+          for mode in uefi bios; do for t in gpt mbr; do for d in ubuntu fedora fedoraalt void arch debian mini; do
             tests/qemu/boot-test.sh "$GITHUB_WORKSPACE/bin/marsa-linux-x86_64" - /tmp/isos/$d-test.iso $mode $t
           done; done; done
       - name: Secure Boot end to end (Secure Boot firmware, key enrolled / not enrolled / plain stick / update)

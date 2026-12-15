@@ -13,7 +13,7 @@ file on a Marsa stick. This list grows as more ISOs are tried; send yours.
 | Linux Mint (second ISO) | Pass | |
 | Pop!_OS 26.04 | Pass | |
 | Fedora Everything netinst 45 | Pass | |
-| Fedora KDE Live 45 | **Fails** | being investigated, see below |
+| Fedora KDE Live 45 | **Fails** (fix pending test) | its kernel is not where Fedora's older ISOs keep it; see below |
 | Debian 13.7 netinst | **Not yet** | recognised, refused on purpose (see below) |
 | Debian testing netinst | **Not yet** | same |
 | Proxmox VE 9.2 | **Fails** | its installer needs an initrd helper too |
@@ -36,9 +36,13 @@ file on a Marsa stick. This list grows as more ISOs are tried; send yours.
   mounts the ISO early.
 - **Proxmox VE.** Same family of problem: its installer looks for its own ISO
   on a block device.
-- **Fedora KDE Live 45.** Not understood yet. Fedora Everything from the same
-  release boots, so it is probably something in the live image. To help, send
-  what the screen shows when it fails and the output of
-  `marsa inspect <the iso>`.
+- **Fedora KDE Live 45.** `marsa inspect` showed the profile matched but no
+  kernel was found at Fedora's usual `/images/pxeboot`. Profiles can now search
+  the usual folders (`discover`), which is built and tested on look-alike ISOs
+  with kernels in `/boot`. It is not yet confirmed on the real ISO: run
+  `marsa inspect` on it with a build that has this change, and report the boot.
+- **Void Linux live, NixOS, LMDE.** `inspect` recognises them (Void through the
+  same search as above, NixOS through its own `loopback.cfg`, LMDE as Debian
+  live). Not boot-tested yet.
 
 Windows ISOs are not supported yet.

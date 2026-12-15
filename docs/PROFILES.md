@@ -22,7 +22,14 @@ native_loopback = true               # prefer the ISO's own /boot/grub/loopback.
 kernel = "/mydistro/vmlinuz*"        # `*` in last component, `a|b` alternatives
 initrd = ["/mydistro/initrd*"]       # trailing `?` marks an optional item
 params = "boot=live findiso=${iso} quiet"
+discover = true                       # optional, see below
 ```
+
+`discover = true` (needs exactly one required `initrd` item): when the paths above
+are not in the ISO, Marsa looks for a kernel (`vmlinuz*`, `bzImage*`, `linux`) and an
+initrd (`initrd*`, `initramfs*`) side by side in the usual folders (`/images/pxeboot`,
+`/boot`, `/boot/x86_64`, `/isolinux`, `/live`, `/casper`, ...), so a distro that moves
+its files between releases keeps working. `marsa inspect` says when it had to do this.
 
 Variables in `params`: `${iso}` `${label}` `${iso_uuid}` `${data_uuid}` `${data_label}`.
 `marsa inspect file.iso` shows which profile matched and what it resolved to.

@@ -87,6 +87,7 @@ pub fn profiles_cfg(set: &ProfileSet) -> Result<String> {
         "# Does a path inside the loop-mounted ISO exist? A `*` is allowed in the last component.\n\
 function marsa_has {\n  for marsa_hx in (loop)$1; do\n    if [ -e \"$marsa_hx\" ]; then\n      return 0\n    fi\n  done\n  return 1\n}\n\n",
     );
+    o.push_str(&discover_fn());
     for p in set.iter() {
         o.push_str(&detect_fn(p)?);
         o.push_str(&boot_fn(p)?);
@@ -113,6 +114,31 @@ function marsa_has {\n  for marsa_hx in (loop)$1; do\n    if [ -e \"$marsa_hx\" 
     }
     o.push_str("  return 1\n}\n");
     Ok(o)
+}
+
+/// `marsa_discover`: for profiles with `discover = true`. Looks for a kernel and
+/// an initrd side by side in the usual folders and leaves them in `marsa_dk` and
+/// `marsa_di`. Paths are written out in full (GRUB expands `*` before variables).
+fn discover_fn() -> String {
+    use crate::profile::{DISCOVER_DIRS, DISCOVER_INITRDS, DISCOVER_KERNELS};
+    let mut o = String::from(
+        "# Find a kernel and an initrd side by side in the usual places.\nfunction marsa_discover {\n",
+    );
+    for dir in DISCOVER_DIRS {
+        for (var, pats) in [
+            ("marsa_dk", DISCOVER_KERNELS),
+            ("marsa_di", DISCOVER_INITRDS),
+        ] {
+            let words: Vec<String> = pats.iter().map(|p| format!("(loop){dir}/{p}")).collect();
+            o.push_str(&format!(
+                "  set {var}=\n  for marsa_x in {}; do\n    if [ -f \"$marsa_x\" ]; then\n      set {var}=\"$marsa_x\"\n      break\n    fi\n  done\n",
+                words.join(" ")
+            ));
+        }
+        o.push_str("  if [ -n \"$marsa_dk\" ]; then\n    if [ -n \"$marsa_di\" ]; then\n      return 0\n    fi\n  fi\n");
+    }
+    o.push_str("  set marsa_dk=\n  set marsa_di=\n  return 1\n}\n\n");
+    o
 }
 
 fn fname(id: &str) -> String {
@@ -187,10 +213,6 @@ fn boot_fn(p: &Profile) -> Result<String> {
     }
 
     o.push_str(&find_code("marsa_k", &b.kernel));
-    o.push_str(&format!(
-        "  if [ -z \"$marsa_k\" ]; then\n    echo \"Marsa: no kernel found in this ISO for the '{}' profile.\"\n    return 1\n  fi\n",
-        p.id
-    ));
     let mut initrd_vars = Vec::new();
     for (i, item) in b.initrd.iter().enumerate() {
         let (alts, optional) = match item.strip_suffix('?') {
@@ -199,13 +221,27 @@ fn boot_fn(p: &Profile) -> Result<String> {
         };
         let var = format!("marsa_i{i}");
         o.push_str(&find_code(&var, alts));
+        initrd_vars.push((var, alts.to_string(), optional));
+    }
+    if b.discover {
+        // Not at the profile's paths: look in the usual places. (validate() makes
+        // sure there is exactly one, required, initrd item.)
+        o.push_str(
+            "  if [ -z \"$marsa_k\" -o -z \"$marsa_i0\" ]; then\n    if marsa_discover; then\n      set marsa_k=\"$marsa_dk\"\n      set marsa_i0=\"$marsa_di\"\n    fi\n  fi\n",
+        );
+    }
+    o.push_str(&format!(
+        "  if [ -z \"$marsa_k\" ]; then\n    echo \"Marsa: no kernel found in this ISO for the '{}' profile.\"\n    return 1\n  fi\n",
+        p.id
+    ));
+    for (var, alts, optional) in &initrd_vars {
         if !optional {
             o.push_str(&format!(
                 "  if [ -z \"${var}\" ]; then\n    echo \"Marsa: initrd '{alts}' not found in this ISO.\"\n    return 1\n  fi\n"
             ));
         }
-        initrd_vars.push(var);
     }
+    let initrd_vars: Vec<String> = initrd_vars.into_iter().map(|(v, _, _)| v).collect();
 
     let tokens: Vec<String> = b
         .params
@@ -305,6 +341,20 @@ mod tests {
         // GRUB has no && or ||, and we never emit them.
         assert!(!cfg.contains("&&") && !cfg.contains("||"));
         assert!(cfg.contains("function marsa_identify"));
+    }
+
+    #[test]
+    fn discovery_is_generated_for_profiles_that_ask() {
+        let set = ProfileSet::builtin().unwrap();
+        let cfg = profiles_cfg(&set).unwrap();
+        assert!(cfg.contains("function marsa_discover"));
+        assert!(cfg.contains("(loop)/boot/vmlinuz*"));
+        assert!(cfg.contains("(loop)/boot/initramfs*"));
+        let fedora = set.get("fedora-live").unwrap();
+        assert!(fedora.boot.as_ref().unwrap().discover);
+        assert!(boot_fn(fedora).unwrap().contains("marsa_discover"));
+        let ubuntu = set.get("ubuntu").unwrap();
+        assert!(!boot_fn(ubuntu).unwrap().contains("marsa_discover"));
     }
 
     #[test]

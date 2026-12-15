@@ -760,10 +760,24 @@ fn inspect(path: &Path) -> Result<()> {
                 for i in &r.initrds {
                     println!("initrd:      {i}");
                 }
+                if r.discovered {
+                    println!("             (not where the profile expects them; found by searching the usual places)");
+                }
+            } else if p.boot.as_ref().is_some_and(|b| b.native_only) {
+                println!("boot:        through the ISO's own /boot/grub/loopback.cfg");
             } else if p.boot.is_some() {
                 println!(
                     "warning:     profile matched but kernel/initrd were not found inside the ISO"
                 );
+                let c = marsa_core::profile::boot_file_candidates(&mut iso)?;
+                if c.is_empty() {
+                    println!("             no kernel-like files found either");
+                } else {
+                    println!("             kernel-like files in this ISO (send this list if you report it):");
+                    for f in c {
+                        println!("               {f}");
+                    }
+                }
             }
         }
     }
