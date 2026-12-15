@@ -10,6 +10,8 @@
 #   Debian/Ubuntu: grub-efi-amd64-bin grub-efi-arm64-bin grub-pc-bin
 #   Fedora:        grub2-efi-x64-modules grub2-efi-aa64-modules grub2-pc-modules
 # Targets whose modules are not installed are skipped with a message.
+# Secure Boot assets also need: curl patch gawk bison flex gettext autoconf automake
+# python3 pkg-config (GRUB build) and sbsigntool (checks the shim), see CI.
 set -euo pipefail
 
 OUT="${1:-assets}"
@@ -66,8 +68,28 @@ build_efi() { # target outfile extra-modules...
   built+=("$target")
 }
 
-build_efi x86_64-efi x86_64-efi/BOOTX64.EFI efi_gop efi_uga efifwsetup
-build_efi arm64-efi  arm64-efi/BOOTAA64.EFI  efi_gop efifwsetup
+# EFI loaders. By default they are built from the pinned GRUB source with
+# Marsa's owner-trust patch (needed for Secure Boot), for this machine's CPU
+# type only: run this on an x86_64 machine for x86_64-efi and on an ARM64
+# machine for arm64-efi (CI does both and merges). MARSA_GRUB_FROM_DISTRO=1
+# uses the distro's own GRUB modules instead: quicker, but no Secure Boot.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+build_efi_patched() { # target outfile
+  local target="$1" file="$2"
+  "$HERE/build-grub-efi.sh" "$target" "$OUT/$file"
+  echo "owner-trust GRUB 2.12 (patches/grub)" > "$OUT/$(dirname "$file")/OWNER-TRUST"
+  built+=("$target")
+}
+if [ "${MARSA_GRUB_FROM_DISTRO:-0}" = 1 ]; then
+  build_efi x86_64-efi x86_64-efi/BOOTX64.EFI efi_gop efi_uga efifwsetup
+  build_efi arm64-efi  arm64-efi/BOOTAA64.EFI  efi_gop efifwsetup
+else
+  case "$(uname -m)" in
+    x86_64)  build_efi_patched x86_64-efi x86_64-efi/BOOTX64.EFI ;;
+    aarch64) build_efi_patched arm64-efi  arm64-efi/BOOTAA64.EFI ;;
+  esac
+  if [ "${MARSA_NO_SHIM:-0}" != 1 ]; then "$HERE/fetch-shim.sh" "$OUT" || echo "warning: no shim; Secure Boot sticks will not be possible from these assets"; fi
+fi
 
 PC="$GRUB_LIB/i386-pc"
 if [ -d "$PC" ] && [ -f "$PC/boot.img" ]; then

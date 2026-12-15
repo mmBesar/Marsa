@@ -29,6 +29,14 @@ pub struct Assets {
 
 pub const X86_64_EFI: &str = "x86_64-efi/BOOTX64.EFI";
 pub const ARM64_EFI: &str = "arm64-efi/BOOTAA64.EFI";
+/// Microsoft-signed shim and its key manager, per CPU type.
+pub const SHIM_X64: &str = "shim/x86_64/shimx64.efi";
+pub const MOKMANAGER_X64: &str = "shim/x86_64/mmx64.efi";
+pub const SHIM_ARM64: &str = "shim/arm64/shimaa64.efi";
+pub const MOKMANAGER_ARM64: &str = "shim/arm64/mmaa64.efi";
+/// Marker written when the GRUB image was built with Marsa's owner-trust patch.
+pub const OWNER_TRUST_X64: &str = "x86_64-efi/OWNER-TRUST";
+pub const OWNER_TRUST_ARM64: &str = "arm64-efi/OWNER-TRUST";
 pub const BIOS_BOOT: &str = "i386-pc/boot.img";
 pub const BIOS_CORE_MBR: &str = "i386-pc/core-msdos.img";
 pub const BIOS_CORE_GPT: &str = "i386-pc/core-gpt.img";
@@ -98,6 +106,16 @@ impl Assets {
                 std::fs::read(d.join(rel)).map_err(|e| Error::Assets(format!("{rel}: {e}")))
             }
         }
+    }
+
+    /// Can sticks for x86_64 UEFI be made Secure Boot capable with these assets?
+    pub fn secure_boot_x64(&self) -> bool {
+        self.has(OWNER_TRUST_X64) && self.has(SHIM_X64) && self.has(MOKMANAGER_X64)
+    }
+
+    /// Same for ARM64 UEFI.
+    pub fn secure_boot_arm64(&self) -> bool {
+        self.has(OWNER_TRUST_ARM64) && self.has(SHIM_ARM64) && self.has(MOKMANAGER_ARM64)
     }
 
     pub fn has_bios(&self, table: Table) -> bool {

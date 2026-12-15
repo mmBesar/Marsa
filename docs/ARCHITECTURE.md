@@ -31,6 +31,6 @@ code uses, so `marsa inspect` shows what the boot menu will do.
 
 ## Limits (v0.1)
 
-* No Secure Boot (unsigned GRUB). Planned: per-stick key + pinned signed shim.
+* Secure Boot: see `docs/SECURE-BOOT.md` (per-stick key, signed shim, owner-trust GRUB).
 * Loopback boot only. Debian installer/netinst needs initrd injection (planned).
 * Windows ISOs not supported yet (planned: wimboot).

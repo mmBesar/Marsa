@@ -19,3 +19,10 @@ uuid.workspace = true
 sha2 = "0.10"
 fatfs = "0.3.6"
 libc = "0.2"
+rsa = { version = "0.9", features = ["sha2"] }
+x509-cert = { version = "0.2", features = ["builder", "hazmat"] }
+der = "0.7"
+spki = { version = "0.7", features = ["alloc"] }
+pkcs8 = { version = "0.10", features = ["pem", "alloc"] }
+const-oid = "0.9"
+rand = "0.8"

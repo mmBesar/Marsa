@@ -70,13 +70,15 @@ fn remove_all<T: Read + Write + Seek>(dir: &fatfs::Dir<'_, T>, name: &str) -> Re
     dir.remove(name).map_err(fe)
 }
 
-/// Replace `names` (top-level folders) with the contents of `src`.
+/// Replace `names` (top-level folders or files) with the contents of `src`.
 pub fn replace<T: Read + Write + Seek>(io: T, names: &[&str], src: &Path) -> Result<()> {
     let fs = FileSystem::new(io, FsOptions::new()).map_err(fe)?;
     let root = fs.root_dir();
     for n in names {
         if root.open_dir(n).is_ok() {
             remove_all(&root, n)?;
+        } else if root.open_file(n).is_ok() {
+            root.remove(n).map_err(fe)?;
         }
     }
     copy_tree(&root, src)?;

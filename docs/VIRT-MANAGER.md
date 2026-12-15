@@ -23,16 +23,20 @@ virt-manager        # open "marsa-test" and start it
 * `--arch aarch64` prints a definition for an ARM64 VM (needs `qemu-system-aarch64`
   and AAVMF firmware, and an ARM64 `BOOTAA64.EFI` in the assets).
 * The disk is attached as a **removable USB disk**, exactly like a real stick.
-* **Secure Boot must be off.** Marsa v0.1 does not sign its boot loader, so a Secure Boot
-  firmware shows `Access Denied` and the stick never starts. `marsa libvirt` already
-  switches it off. If you create the VM by hand in virt-manager, choose Firmware
-  `UEFI x86_64: …/OVMF_CODE.fd` (the one **without** `secboot`), or in the XML:
-  `<firmware><feature enabled="no" name="secure-boot"/></firmware>`.
-* **virt-manager normally uses the *system* connection.** Define the VM there:
-  `sudo virsh define marsa-test.xml` (plain `virsh` talks to a separate per-user
-  connection and will not show up in virt-manager). The qemu user usually cannot read
-  your home folder, so put the image in `/var/lib/libvirt/images/`.
-* Re-defining: `sudo virsh undefine --nvram marsa-test` removes an old definition first.
+* **Secure Boot.** A stick made with Secure Boot support (the default) boots with Secure
+  Boot **off** or **on**. `marsa libvirt` switches it off in the VM; add `--secure-boot`
+  to turn it on and rehearse the real first-boot key approval (see
+  [SECURE-BOOT.md](SECURE-BOOT.md)). A stick made with `--secure-boot off` shows
+  `Access Denied` on a Secure Boot firmware. If you create the VM by hand in
+  virt-manager, choose Firmware `UEFI x86_64: …/OVMF_CODE.fd` (without `secboot`) for
+  off, or the `secboot` entry for on.
+* **Which connection?** virt-manager shows VMs of one *connection* (QEMU/KVM "system", or
+  "User session"). `virsh define` must use the same one, or the VM will not appear:
+  `virsh -c qemu:///session define marsa-test.xml` for the user session (no `sudo`), or
+  `sudo virsh -c qemu:///system define marsa-test.xml` for the system one. The system
+  connection's qemu user usually cannot read your home folder, so put the image in
+  `/var/lib/libvirt/images/`.
+* Re-defining: `virsh undefine --nvram marsa-test` (same connection, `sudo` only for the system one) removes an old definition first.
 * Add ISOs later without recreating: attach the image with `losetup -P`, mount
   the `MARSA` partition and copy files in; or just rebuild with `--iso`.
 * `marsa update test.img` refreshes menu, theme and boot files and keeps your ISOs.

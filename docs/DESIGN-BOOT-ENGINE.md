@@ -131,3 +131,22 @@ Real-hardware results from a few machines: model, Secure Boot state, outcome.
 
 Marsa will implement all of the above from scratch. Facts and public documentation are
 used; no code is copied from other projects, and anything adapted would be disclosed first.
+
+
+## Decision and spike results (Secure Boot, 15 Dec 2026)
+
+**Decision: keep the GRUB engine** and add Secure Boot to it (option A). Spike 1 answered
+the main question with real Secure Boot firmware in QEMU:
+
+| Test | Result |
+|------|--------|
+| Distro-built GRUB signed with our key | menu starts, then `shim_lock protocol not found`: distro GRUB needs shim |
+| Upstream GRUB 2.12, `--disable-shim-lock` | `verification requested but nobody cares`: lockdown defers kernel checks and nothing approves them |
+| + `patches/grub/0001-efi-owner-trust-verifier.patch` (approves exactly the file types lockdown defers) | unsigned Ubuntu kernel boots with the correct command line under Secure Boot |
+| Negative control: unsigned GRUB | `Access Denied` (firmware really enforcing) |
+| Microsoft-signed shim, key in MOK, patched GRUB | boots; with the key not enrolled it refuses |
+| Marsa's own pure-Rust Authenticode signer instead of `sbsign` | accepted by `sbverify`, by OVMF and by shim |
+| Real first-boot flow, MokManager driven by key presses | enrolling `MARSA-KEY.cer` works; same firmware variables then boot the stick |
+
+Still open: real-hardware reports, ARM64 under Secure Boot, the Debian netinst/DVD initrd
+hook (spike 2) and Windows (spike 3).

@@ -10,10 +10,11 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use marsa_core::assets::Assets;
-use marsa_core::install::{self, Options, Targets};
+use marsa_core::install::{self, Options, SbChoice, Targets};
 use marsa_core::iso9660::Iso;
 use marsa_core::partition::{DataFs, Table, MIB};
 use marsa_core::profile::{ProfileSet, Status};
+use marsa_core::secureboot::{self, SbKey};
 use marsa_core::settings::{Settings, Strategy};
 use marsa_core::theme;
 
@@ -74,9 +75,14 @@ enum Cmd {
     Themes,
     /// Print the default settings file
     Config,
+    /// List the Secure Boot signing keys kept on this computer
+    Keys,
     /// Print a libvirt domain XML that boots an image (for virt-manager)
     Libvirt {
         image: PathBuf,
+        /// Turn UEFI Secure Boot ON in the VM (with the usual Microsoft keys), to test enrolling the stick's key
+        #[arg(long)]
+        secure_boot: bool,
         #[arg(long, default_value = "marsa-test")]
         name: String,
         #[arg(long, value_enum, default_value = "uefi")]
@@ -109,6 +115,11 @@ enum FsArg {
     Ext4,
     Exfat,
     Ntfs,
+}
+#[derive(Clone, Copy, ValueEnum, PartialEq)]
+enum OnOff {
+    On,
+    Off,
 }
 #[derive(Clone, Copy, ValueEnum)]
 enum StrategyArg {
@@ -161,6 +172,9 @@ struct Common {
     /// Boot strategy
     #[arg(long, value_enum)]
     strategy: Option<StrategyArg>,
+    /// Make the stick work with UEFI Secure Boot turned on (default: on; `update` keeps what the stick has)
+    #[arg(long, value_enum)]
+    secure_boot: Option<OnOff>,
     /// Do not install the x86_64 UEFI boot loader
     #[arg(long)]
     no_x86_64_efi: bool,
@@ -246,6 +260,7 @@ fn build_options(
     base: Option<Settings>,
     isos: Vec<PathBuf>,
     table_hint: Option<Table>,
+    is_update: bool,
 ) -> Result<Options> {
     let table = match (c.table, table_hint) {
         (Some(TableArg::Mbr), _) => Table::Mbr,
@@ -274,6 +289,19 @@ fn build_options(
     if let Some(dir) = &c.profiles {
         profiles.merge_dir(dir)?;
     }
+    let secure_boot = match (c.secure_boot, is_update) {
+        (Some(OnOff::Off), _) => SbChoice::Off,
+        (Some(OnOff::On), _) => new_secure_boot_key()?,
+        (None, true) => SbChoice::Keep,
+        (None, false) => {
+            if secure_boot_possible(&assets, &targets) {
+                new_secure_boot_key()?
+            } else {
+                eprintln!("note: these boot files have no Secure Boot support, so Secure Boot has to be OFF on the computers you boot this stick on");
+                SbChoice::Off
+            }
+        }
+    };
     Ok(Options {
         table,
         fs,
@@ -283,7 +311,45 @@ fn build_options(
         assets,
         targets,
         isos,
+        secure_boot,
     })
+}
+
+fn secure_boot_possible(a: &Assets, t: &Targets) -> bool {
+    (t.efi_x86_64 || t.efi_arm64)
+        && (!t.efi_x86_64 || a.secure_boot_x64())
+        && (!t.efi_arm64 || a.secure_boot_arm64())
+}
+
+/// Make a new signing key (takes a moment).
+fn new_secure_boot_key() -> Result<SbChoice> {
+    eprintln!("  making a signing key for this stick...");
+    Ok(SbChoice::On(Box::new(SbKey::generate()?)))
+}
+
+/// What to tell the person after making a Secure Boot capable stick.
+fn print_secure_boot_help(secure_boot: &Option<String>, indent: &str) {
+    if secure_boot.is_none() {
+        return;
+    }
+    println!(
+        "{indent}Secure Boot: this stick boots with Secure Boot ON or OFF. On a computer with it"
+    );
+    println!("{indent}ON, approve this stick's key once, at the first boot there:");
+    println!(
+        "{indent}  1. A blue \"Verification failed\" error appears: that is expected, press Enter."
+    );
+    println!("{indent}  2. Press any key within 10 seconds (\"Shim UEFI key management\").");
+    println!(
+        "{indent}  3. Enroll key from disk > MARSAEFI > {} > Continue.",
+        secureboot::KEY_FILE
+    );
+    println!("{indent}  4. At \"Enroll the key(s)?\" choose Yes (move down), then Reboot.");
+    println!("{indent}The same steps are in READ-ME-FIRST.txt on the stick's small EFI partition.");
+    let dir = secureboot::key_dir()
+        .map(|d| d.display().to_string())
+        .unwrap_or_default();
+    println!("{indent}The private key stays on THIS computer in {dir} (keep it; `marsa update` needs it).");
 }
 
 fn describe_targets(t: &Targets) -> String {
@@ -352,7 +418,7 @@ fn run() -> Result<()> {
             isos,
             common,
         } => {
-            let o = build_options(&common, None, isos, None)?;
+            let o = build_options(&common, None, isos, None, false)?;
             warn_missing(&o);
             let r = install::create_image(&out, parse_size(&size)?, &o, &mut log)?;
             println!(
@@ -360,6 +426,7 @@ fn run() -> Result<()> {
                 out.display(),
                 describe_targets(&r.targets)
             );
+            print_secure_boot_help(&r.secure_boot, "");
             println!("Boot it with: marsa libvirt {} | virsh define /dev/stdin   (see docs/VIRT-MANAGER.md)", out.display());
         }
         Cmd::Install {
@@ -369,7 +436,7 @@ fn run() -> Result<()> {
             common,
         } => {
             let info = install::inspect_device(&device)?;
-            let o = build_options(&common, None, Vec::new(), None)?;
+            let o = build_options(&common, None, Vec::new(), None, false)?;
             warn_missing(&o);
             println!(
                 "About to ERASE {} ({}, {})",
@@ -392,6 +459,7 @@ fn run() -> Result<()> {
                 describe_targets(&r.targets),
                 o.settings.scan.data_label
             );
+            print_secure_boot_help(&r.secure_boot, "");
         }
         Cmd::Update { target, common } => {
             let target = match target {
@@ -403,10 +471,13 @@ fn run() -> Result<()> {
                 let mut f = File::open(&target)?;
                 marsa_core::partition::read_layout(&mut f)?.table
             };
-            let o = build_options(&common, existing, Vec::new(), Some(table_hint))?;
+            let o = build_options(&common, existing, Vec::new(), Some(table_hint), true)?;
             warn_missing(&o);
             install::update(&target, &o, &mut log)?;
             println!("Updated {}. ISOs were not touched.", target.display());
+            if let SbChoice::On(k) = &o.secure_boot {
+                print_secure_boot_help(&Some(k.fingerprint()), "");
+            }
         }
         Cmd::Inspect { iso } => inspect(&iso)?,
         Cmd::Profiles { profiles } => {
@@ -438,14 +509,32 @@ fn run() -> Result<()> {
             }
         }
         Cmd::Config => print!("{}", Settings::default().to_toml()),
+        Cmd::Keys => {
+            let dir = secureboot::key_dir()?;
+            let keys = SbKey::list(&dir);
+            if keys.is_empty() {
+                println!("No Secure Boot keys yet in {}.", dir.display());
+            }
+            for k in keys {
+                println!("{k}  {}", dir.join(&k).display());
+            }
+        }
         Cmd::Libvirt {
             image,
+            secure_boot,
             name,
             firmware,
             arch,
         } => {
-            print!("{}", libvirt_xml(&image, &name, firmware, arch)?);
-            eprintln!("note: Secure Boot is switched off in this VM definition (Marsa is not signed yet).");
+            print!(
+                "{}",
+                libvirt_xml(&image, &name, firmware, arch, secure_boot)?
+            );
+            if secure_boot {
+                eprintln!("note: Secure Boot is ON in this VM. The first boot shows the blue key screen: enrol MARSA-KEY.cer (see READ-ME-FIRST.txt on the stick's small partition).");
+            } else {
+                eprintln!("note: Secure Boot is switched off in this VM definition; add --secure-boot to test it on.");
+            }
             eprintln!("note: for virt-manager's system connection use: sudo virsh define <file>, and keep the image in /var/lib/libvirt/images/");
         }
     }
@@ -494,6 +583,7 @@ fn default_common() -> Common {
         serial: false,
         extra_params: None,
         strategy: None,
+        secure_boot: None,
         no_x86_64_efi: false,
         no_arm64_efi: false,
         no_bios: false,
@@ -511,11 +601,30 @@ fn ask(prompt: &str) -> Result<String> {
 /// Guided mode: `sudo marsa`.
 fn wizard() -> Result<()> {
     println!("\n  ⚓ Marsa: make a USB stick you can copy ISOs to and boot them\n");
-    let o = build_options(&default_common(), None, Vec::new(), None)?;
+    let mut c = default_common();
+    c.secure_boot = Some(OnOff::Off); // asked below, so no key is made before the answer
+    let mut o = build_options(&c, None, Vec::new(), None, false)?;
     println!(
         "  Boot support on this stick: {}\n",
         describe_targets(&o.targets)
     );
+    if secure_boot_possible(&o.assets, &o.targets) {
+        println!("  Secure Boot: many computers refuse boot loaders they do not know. Marsa can");
+        println!("  make this stick work with Secure Boot ON: you approve a key made just for");
+        println!("  this stick, once per computer (a blue screen on its first boot there).\n");
+        println!("   [1] Yes, work with Secure Boot ON or OFF (recommended)");
+        println!("   [2] No, I will turn Secure Boot OFF in the BIOS when I use the stick\n");
+        let a = ask("  Choice [1]: ")?;
+        if a.is_empty() || a == "1" {
+            o.secure_boot = new_secure_boot_key()?;
+        } else if a != "2" {
+            bail!("not a valid choice");
+        }
+        println!();
+    } else {
+        println!("  Note: these boot files have no Secure Boot support, so Secure Boot has to be");
+        println!("  OFF on the computers you boot this stick on.\n");
+    }
     let devs: Vec<_> = install::list_devices()
         .into_iter()
         .filter(|d| d.usb || d.removable)
@@ -575,7 +684,13 @@ fn wizard() -> Result<()> {
         "  partition named {} (any folder). Boot the stick and pick one.",
         o.settings.scan.data_label
     );
-    println!("  Secure Boot must be off for now.\n");
+    println!();
+    if r.secure_boot.is_some() {
+        print_secure_boot_help(&r.secure_boot, "  ");
+        println!();
+    } else {
+        println!("  Secure Boot must be OFF on the computers you use this stick on.\n");
+    }
     Ok(())
 }
 
@@ -617,7 +732,13 @@ fn inspect(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn libvirt_xml(image: &Path, name: &str, fw: Firmware, arch: Arch) -> Result<String> {
+fn libvirt_xml(
+    image: &Path,
+    name: &str,
+    fw: Firmware,
+    arch: Arch,
+    secure_boot: bool,
+) -> Result<String> {
     let img = image
         .canonicalize()
         .with_context(|| image.display().to_string())?;
@@ -633,9 +754,11 @@ fn libvirt_xml(image: &Path, name: &str, fw: Firmware, arch: Arch) -> Result<Str
         bail!("--name may only contain letters, digits, - and _");
     }
     // Let libvirt pick the firmware files for this distro (their paths differ), but
-    // switch Secure Boot OFF: Marsa's boot loader is not signed yet, so a
-    // Secure-Boot firmware answers "Access Denied".
-    let uefi = "<firmware>\n      <feature enabled=\"no\" name=\"enrolled-keys\"/>\n      <feature enabled=\"no\" name=\"secure-boot\"/>\n    </firmware>";
+    // keep Secure Boot OFF unless asked: only a stick made with Secure Boot
+    // support carries a signed loader, otherwise firmware answers "Access Denied".
+    let onoff = if secure_boot { "yes" } else { "no" };
+    let uefi_xml = format!("<firmware>\n      <feature enabled=\"{onoff}\" name=\"enrolled-keys\"/>\n      <feature enabled=\"{onoff}\" name=\"secure-boot\"/>\n    </firmware>");
+    let uefi: &str = &uefi_xml;
     let (machine_arch, machine, os_attr, os_extra, video, cpu) = match (arch, fw) {
         (Arch::X86_64, Firmware::Uefi) => (
             "x86_64",
@@ -681,7 +804,7 @@ fn libvirt_xml(image: &Path, name: &str, fw: Firmware, arch: Arch) -> Result<Str
     <type arch="{machine_arch}" machine="{machine}">hvm</type>
     {os_extra}
   </os>
-  <features><acpi/>{apic}</features>
+  <features><acpi/>{apic}{smm}</features>
   {cpu}
   <devices>
     {usb_ctl}<!-- The Marsa image is attached as a removable USB stick, like the real thing. -->
@@ -698,6 +821,11 @@ fn libvirt_xml(image: &Path, name: &str, fw: Firmware, arch: Arch) -> Result<Str
   </devices>
 </domain>
 "#,
+        smm = if secure_boot && matches!(arch, Arch::X86_64) {
+            "<smm state=\"on\"/>"
+        } else {
+            ""
+        },
         apic = if matches!(arch, Arch::X86_64) {
             "<apic/>"
         } else {

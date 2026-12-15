@@ -17,7 +17,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Tools used only by the tests (Marsa itself needs none)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso e2fsprogs dosfstools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso e2fsprogs dosfstools sbsigntool
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -35,7 +35,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends grub-common grub2-common unifont ${{ matrix.pkgs }}
+      - name: Tools (GRUB is built from the pinned source with Marsa's patch; shim comes from the distro package)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends grub-common grub2-common unifont ${{ matrix.pkgs }} \
+            build-essential bison flex gawk gettext autoconf automake python3 pkg-config curl patch xz-utils sbsigntool
       - run: scripts/build-boot-assets.sh assets-${{ matrix.name }}
       - uses: actions/upload-artifact@v7
         with:
@@ -72,6 +76,7 @@ jobs:
       - name: Merge boot files (x86_64 + ARM64 in one tree)
         run: |
           mkdir assets && cp -r assets-x86_64/* assets/ && cp -r assets-arm64/arm64-efi assets/
+          cp -r assets-arm64/shim/arm64 assets/shim/ && cat assets-arm64/shim-info.txt >> assets/shim-info.txt
           (cd assets && sha256sum $(find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort) > SHA256SUMS)
           cat assets/SHA256SUMS
       - name: Build static program
@@ -106,6 +111,13 @@ jobs:
           for mode in uefi bios; do for t in gpt mbr; do for d in ubuntu fedora arch debian mini; do
             tests/qemu/boot-test.sh "$GITHUB_WORKSPACE/bin/marsa-linux-x86_64" - /tmp/isos/$d-test.iso $mode $t
           done; done; done
+      - name: Secure Boot end to end (Secure Boot firmware, key enrolled / not enrolled / plain stick / update)
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-pip
+          sudo pip install --break-system-packages virt-firmware
+          for d in ubuntu fedora arch; do
+            tests/qemu/secureboot-test.sh "$GITHUB_WORKSPACE/bin/marsa-linux-x86_64" /tmp/isos/$d-test.iso
+          done
       - name: One image carries both ARM64 and x86_64 loaders
         run: |
           bin/marsa-linux-x86_64 image /tmp/both.img --size 512M

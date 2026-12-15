@@ -28,3 +28,7 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# RSA key generation is slow without optimisation; keep tests quick.
+[profile.dev.package."*"]
+opt-level = 2

@@ -11,6 +11,7 @@ use crate::assets::{self, Assets};
 use crate::blockio::Slice;
 use crate::partition::{self, DataFs, Layout, PartKind, Table, SECTOR};
 use crate::profile::ProfileSet;
+use crate::secureboot::{self, SbKey};
 use crate::settings::Settings;
 use crate::{bios, ext4, fat, grubgen, theme, tools, Error, Result};
 
@@ -38,6 +39,16 @@ impl Targets {
     }
 }
 
+/// Whether the stick should work with UEFI Secure Boot turned on.
+pub enum SbChoice {
+    /// Plain GRUB; Secure Boot has to be off on the computer.
+    Off,
+    /// Shim + GRUB signed with this (new) key.
+    On(Box<SbKey>),
+    /// `update` only: leave a stick as it is (Secure Boot or not).
+    Keep,
+}
+
 pub struct Options {
     pub table: Table,
     pub fs: DataFs,
@@ -48,10 +59,43 @@ pub struct Options {
     pub targets: Targets,
     /// ISOs to copy onto the stick while creating it (ext4 only).
     pub isos: Vec<PathBuf>,
+    pub secure_boot: SbChoice,
+}
+
+/// Write one CPU type's EFI boot files into `boot`. With a key: Microsoft-signed
+/// shim as the removable-media loader, then our GRUB signed with the stick's key.
+#[allow(clippy::too_many_arguments)]
+fn stage_efi_set(
+    boot: &Path,
+    o: &Options,
+    key: Option<&SbKey>,
+    suffix: &str,
+    grub_asset: &str,
+    shim_asset: &str,
+    mm_asset: &str,
+) -> Result<()> {
+    let grub = o.assets.read(grub_asset)?;
+    let up = suffix.to_uppercase();
+    match key {
+        None => std::fs::write(boot.join(format!("BOOT{up}.EFI")), grub)?,
+        Some(k) => {
+            std::fs::write(
+                boot.join(format!("BOOT{up}.EFI")),
+                o.assets.read(shim_asset)?,
+            )?;
+            std::fs::write(
+                boot.join(format!("mm{suffix}.efi")),
+                o.assets.read(mm_asset)?,
+            )?;
+            std::fs::write(boot.join(format!("grub{suffix}.efi")), k.sign_pe(&grub)?)?;
+        }
+    }
+    Ok(())
 }
 
 /// Write the ESP content (menu scripts, theme, GRUB images) into `dir`.
-fn stage_esp(o: &Options, dir: &Path) -> Result<()> {
+/// `efi` false leaves the boot loaders out (used when they cannot be signed).
+fn stage_esp(o: &Options, dir: &Path, key: Option<&SbKey>, efi: bool) -> Result<()> {
     let grub = dir.join("marsa/grub");
     std::fs::create_dir_all(grub.join("fonts"))?;
     std::fs::create_dir_all(grub.join("theme"))?;
@@ -71,13 +115,42 @@ fn stage_esp(o: &Options, dir: &Path) -> Result<()> {
     }
     std::fs::write(dir.join("marsa/marsa.toml"), o.settings.to_toml())?;
     std::fs::write(dir.join("marsa/VERSION"), env!("CARGO_PKG_VERSION"))?;
-    let boot = dir.join("EFI/BOOT");
-    std::fs::create_dir_all(&boot)?;
-    if o.targets.efi_x86_64 {
-        std::fs::write(boot.join("BOOTX64.EFI"), o.assets.read(assets::X86_64_EFI)?)?;
+    if let Some(k) = key {
+        std::fs::write(dir.join(secureboot::KEY_FILE), k.cert_der())?;
+        std::fs::write(
+            dir.join("READ-ME-FIRST.txt"),
+            secureboot::readme_text(&k.name(), &k.fingerprint()),
+        )?;
+        std::fs::write(
+            dir.join(secureboot::INFO_FILE),
+            secureboot::info_text(&k.fingerprint()),
+        )?;
     }
-    if o.targets.efi_arm64 {
-        std::fs::write(boot.join("BOOTAA64.EFI"), o.assets.read(assets::ARM64_EFI)?)?;
+    if efi {
+        let boot = dir.join("EFI/BOOT");
+        std::fs::create_dir_all(&boot)?;
+        if o.targets.efi_x86_64 {
+            stage_efi_set(
+                &boot,
+                o,
+                key,
+                "x64",
+                assets::X86_64_EFI,
+                assets::SHIM_X64,
+                assets::MOKMANAGER_X64,
+            )?;
+        }
+        if o.targets.efi_arm64 {
+            stage_efi_set(
+                &boot,
+                o,
+                key,
+                "aa64",
+                assets::ARM64_EFI,
+                assets::SHIM_ARM64,
+                assets::MOKMANAGER_ARM64,
+            )?;
+        }
     }
     Ok(())
 }
@@ -148,6 +221,25 @@ fn splice_sparse(src: &mut File, len: u64, dst: &mut File, dst_off: u64) -> Resu
     Ok(())
 }
 
+fn require_secure_boot_assets(o: &Options) -> Result<()> {
+    let mut missing = Vec::new();
+    if o.targets.efi_x86_64 && !o.assets.secure_boot_x64() {
+        missing.push("x86_64");
+    }
+    if o.targets.efi_arm64 && !o.assets.secure_boot_arm64() {
+        missing.push("ARM64");
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Refused(format!(
+        "these boot files cannot be made Secure Boot capable for {}: they were built \
+         without shim or Marsa's GRUB patch. Use a release build of marsa, or leave \
+         Secure Boot off (--secure-boot off)",
+        missing.join(" and ")
+    )))
+}
+
 fn check_assets(o: &Options) -> Result<()> {
     o.assets.verify()?;
     if !o.targets.any() {
@@ -156,6 +248,9 @@ fn check_assets(o: &Options) -> Result<()> {
         ));
     }
     o.settings.validate()?;
+    if matches!(o.secure_boot, SbChoice::On(_)) {
+        require_secure_boot_assets(o)?;
+    }
     if o.fs != DataFs::Ext4 {
         return Err(Error::Refused(
             "only ext4 is built in for now (exFAT/NTFS for Windows-readable sticks are planned)"
@@ -168,6 +263,26 @@ fn check_assets(o: &Options) -> Result<()> {
 pub struct Report {
     pub layout: Layout,
     pub targets: Targets,
+    /// Fingerprint of the stick's Secure Boot key, when it has one.
+    pub secure_boot: Option<String>,
+}
+
+/// The key to sign with, saved to the key store first so a stick never exists
+/// whose key has been lost.
+fn prepare_key<'a>(o: &'a Options, log: &mut dyn FnMut(&str)) -> Result<Option<&'a SbKey>> {
+    match &o.secure_boot {
+        SbChoice::On(k) => {
+            let k: &SbKey = k;
+            let dir = secureboot::key_dir()?;
+            let d = k.save(&dir)?;
+            log(&format!(
+                "saved this stick's signing key in {}",
+                d.display()
+            ));
+            Ok(Some(k))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Create a bootable raw disk image (also usable in QEMU / virt-manager).
@@ -178,6 +293,7 @@ pub fn create_image(
     log: &mut dyn FnMut(&str),
 ) -> Result<Report> {
     check_assets(o)?;
+    let key = prepare_key(o, log)?;
     let layout = Layout::plan(size_bytes, o.table, o.fs, o.esp_mib)?;
     let parent = path
         .parent()
@@ -202,7 +318,7 @@ pub fn create_image(
     log("wrote partition table and BIOS boot code");
 
     let stage = tempfile::tempdir_in(parent)?;
-    stage_esp(o, stage.path())?;
+    stage_esp(o, stage.path(), key, true)?;
     let esp = layout.find(PartKind::Esp).expect("planned");
     fat::format(
         Slice::new(&mut img, esp.offset_bytes(), esp.size_bytes()),
@@ -248,6 +364,7 @@ pub fn create_image(
     Ok(Report {
         layout,
         targets: o.targets,
+        secure_boot: key.map(|k| k.fingerprint()),
     })
 }
 
@@ -472,6 +589,7 @@ pub fn install_device(
     }
     check_assets(o)?;
     check_not_mounted(&info.path)?;
+    let key = prepare_key(o, log)?;
     let layout = Layout::plan(info.size_bytes, o.table, o.fs, o.esp_mib)?;
     log(&format!(
         "writing partition table to {}",
@@ -495,7 +613,7 @@ pub fn install_device(
 
     let esp = layout.find(PartKind::Esp).expect("planned");
     let stage = tempfile::tempdir()?;
-    stage_esp(o, stage.path())?;
+    stage_esp(o, stage.path(), key, true)?;
     fat::format(
         Slice::new(&mut dev, esp.offset_bytes(), esp.size_bytes()),
         ESP_LABEL,
@@ -522,6 +640,7 @@ pub fn install_device(
     Ok(Report {
         layout,
         targets: o.targets,
+        secure_boot: key.map(|k| k.fingerprint()),
     })
 }
 
@@ -553,6 +672,16 @@ pub fn read_installed_settings(target: &Path) -> Result<Option<Settings>> {
     }
 }
 
+/// Fingerprint of the Secure Boot key a stick was made with (`None`: plain stick).
+pub fn installed_secure_boot(target: &Path) -> Result<Option<String>> {
+    let mut f = File::open(target)?;
+    let layout = partition::read_layout(&mut f)?;
+    let esp = esp_of(&layout)?;
+    let slice = Slice::new(&mut f, esp.offset_bytes(), esp.size_bytes());
+    Ok(fat::read_file(slice, secureboot::INFO_FILE)?
+        .and_then(|b| secureboot::parse_info(&String::from_utf8_lossy(&b))))
+}
+
 /// Replace the boot files and menu on an existing stick. ISOs are not touched.
 pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<Layout> {
     check_assets(o)?;
@@ -576,14 +705,55 @@ pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<L
             }
         }
     }
+    // Which signing key (if any) this update uses.
+    let installed = {
+        let slice = Slice::new(&mut f, esp.offset_bytes(), esp.size_bytes());
+        fat::read_file(slice, secureboot::INFO_FILE)?
+            .and_then(|b| secureboot::parse_info(&String::from_utf8_lossy(&b)))
+    };
+    let loaded;
+    let mut efi = true;
+    let key: Option<&SbKey> = match &o.secure_boot {
+        SbChoice::On(_) => prepare_key(o, log)?,
+        SbChoice::Off => None,
+        SbChoice::Keep => match installed {
+            None => None,
+            Some(fp) => {
+                loaded = SbKey::load(&secureboot::key_dir()?, &fp)?;
+                if loaded.is_none() {
+                    efi = false;
+                    log(&format!(
+                        "this stick is Secure Boot capable, but its signing key ({}...) is not on this computer, so the boot files were left as they are. Run update from the computer that made the stick, or reinstall",
+                        &fp[..12]
+                    ));
+                }
+                loaded.as_ref()
+            }
+        },
+    };
+    if key.is_some() && efi {
+        require_secure_boot_assets(o)?;
+    }
     let stage = tempfile::tempdir()?;
-    stage_esp(o, stage.path())?;
+    stage_esp(o, stage.path(), key, efi)?;
+    let mut names = vec!["marsa", secureboot::KEY_FILE, "READ-ME-FIRST.txt"];
+    if efi {
+        names.push("EFI");
+    }
     fat::replace(
         Slice::new(&mut f, esp.offset_bytes(), esp.size_bytes()),
-        &["marsa", "EFI"],
+        &names,
         stage.path(),
     )?;
-    log("refreshed menu, theme and GRUB images on the EFI partition");
+    if efi {
+        log(if key.is_some() {
+            "refreshed menu, theme and signed boot files on the EFI partition"
+        } else {
+            "refreshed menu, theme and GRUB images on the EFI partition"
+        });
+    } else {
+        log("refreshed menu and theme on the EFI partition");
+    }
     if data_mounted {
         log("the data partition is mounted, so its permissions were left alone (if you cannot copy files without sudo, run: chmod 777 on the mounted MARSA folder once)");
     } else if let Some(data) = layout.find(PartKind::Data) {

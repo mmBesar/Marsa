@@ -19,6 +19,7 @@ pub mod install;
 pub mod iso9660;
 pub mod partition;
 pub mod profile;
+pub mod secureboot;
 pub mod settings;
 pub mod theme;
 pub mod tools;

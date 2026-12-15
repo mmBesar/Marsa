@@ -1,0 +1,119 @@
+Marsa: owner-trust verifier for GRUB 2.12 (EFI)
+SPDX-License-Identifier: GPL-3.0-or-later (same licence as GRUB itself)
+
+A GRUB image made with `grub-mkimage --disable-shim-lock` normally gives up
+Secure Boot checking and then fails under firmware lockdown ("verification
+requested but nobody cares"), because nothing is registered to approve the
+kernel. This change adds one small verifier that approves exactly the file
+types lockdown defers (kernels, chainloaded images, modules, fonts, ...).
+
+It is only active when the image carries the disable-shim-lock marker AND
+Secure Boot is on. The trust decision is: whoever enrolled this stick's own
+signing key trusts the files on this stick. Nothing here weakens a normal
+distro GRUB: it is not used in images built without --disable-shim-lock.
+
+Written for Marsa; no code taken from other projects.
+
+--- a/grub-core/kern/efi/sb.c
++++ b/grub-core/kern/efi/sb.c
+@@ -194,6 +194,63 @@
+   return GRUB_ERR_NONE;
+ }
+ 
++/*
++ * Marsa: owner-trust verifier. Used only when the image was built with
++ * --disable-shim-lock and Secure Boot is on: the owner of the stick has
++ * enrolled this stick's own key, so the files on the stick are trusted.
++ */
++static grub_err_t
++marsa_trust_init (grub_file_t io __attribute__ ((unused)),
++		  enum grub_file_type type __attribute__ ((unused)),
++		  void **context __attribute__ ((unused)),
++		  enum grub_verify_flags *flags)
++{
++  *flags = GRUB_VERIFY_FLAGS_SKIP_VERIFICATION;
++
++  /* Claim exactly the file types the lockdown verifier defers, and approve
++     them in write(); everything else is not verified at all. */
++  switch (type & GRUB_FILE_TYPE_MASK)
++    {
++    case GRUB_FILE_TYPE_GRUB_MODULE:
++    case GRUB_FILE_TYPE_LINUX_KERNEL:
++    case GRUB_FILE_TYPE_MULTIBOOT_KERNEL:
++    case GRUB_FILE_TYPE_XEN_HYPERVISOR:
++    case GRUB_FILE_TYPE_BSD_KERNEL:
++    case GRUB_FILE_TYPE_XNU_KERNEL:
++    case GRUB_FILE_TYPE_PLAN9_KERNEL:
++    case GRUB_FILE_TYPE_NTLDR:
++    case GRUB_FILE_TYPE_TRUECRYPT:
++    case GRUB_FILE_TYPE_FREEDOS:
++    case GRUB_FILE_TYPE_PXECHAINLOADER:
++    case GRUB_FILE_TYPE_PCCHAINLOADER:
++    case GRUB_FILE_TYPE_COREBOOT_CHAINLOADER:
++    case GRUB_FILE_TYPE_EFI_CHAINLOADED_IMAGE:
++    case GRUB_FILE_TYPE_ACPI_TABLE:
++    case GRUB_FILE_TYPE_DEVICE_TREE_IMAGE:
++    case GRUB_FILE_TYPE_FONT:
++      *flags = GRUB_VERIFY_FLAGS_SINGLE_CHUNK;
++      break;
++    default:
++      break;
++    }
++  return GRUB_ERR_NONE;
++}
++
++static grub_err_t
++marsa_trust_write (void *context __attribute__ ((unused)),
++		   void *buf __attribute__ ((unused)),
++		   grub_size_t size __attribute__ ((unused)))
++{
++  return GRUB_ERR_NONE;
++}
++
++struct grub_file_verifier marsa_trust_verifier =
++  {
++    .name = "marsa_trust_verifier",
++    .init = marsa_trust_init,
++    .write = marsa_trust_write
++  };
++
+ struct grub_file_verifier shim_lock_verifier =
+   {
+     .name = "shim_lock_verifier",
+@@ -208,19 +265,28 @@
+   grub_efi_shim_lock_protocol_t *sl =
+     grub_efi_locate_protocol (&shim_lock_guid, 0);
+ 
+-  /* shim_lock is missing, check if GRUB image is built with --disable-shim-lock. */
+-  if (!sl)
++  /* Secure Boot is off. Do not load any verifier. */
++  if (grub_efi_get_secureboot () != GRUB_EFI_SECUREBOOT_MODE_ENABLED)
++    return;
++
++  /*
++   * Marsa: an image built with --disable-shim-lock is an owner-trust build.
++   * Whoever enrolled this stick's key trusts the files on the stick, so use
++   * the owner-trust verifier whether or not shim is present.
++   */
++  FOR_MODULES (header)
+     {
+-      FOR_MODULES (header)
++      if (header->type == OBJ_TYPE_DISABLE_SHIM_LOCK)
+ 	{
+-	  if (header->type == OBJ_TYPE_DISABLE_SHIM_LOCK)
+-	    return;
++	  grub_verifier_register (&marsa_trust_verifier);
++	  shim_lock_enabled = true;
++	  grub_env_set ("marsa_trust", "y");
++	  grub_env_export ("marsa_trust");
++	  return;
+ 	}
+     }
+ 
+-  /* Secure Boot is off. Do not load shim_lock. */
+-  if (grub_efi_get_secureboot () != GRUB_EFI_SECUREBOOT_MODE_ENABLED)
+-    return;
++  (void) sl;
+ 
+   /* Enforce shim_lock_verifier. */
+   grub_verifier_register (&shim_lock_verifier);
