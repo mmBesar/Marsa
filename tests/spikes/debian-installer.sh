@@ -22,6 +22,13 @@ say ""; say "## 1. What is on the ISO"
 xorriso -indev "$ISO" -find / -maxdepth 2 -type d 2>/dev/null | sed 's/^/    /' > "$OUT/dirs.txt"
 say '```'; head -40 "$OUT/dirs.txt" >> "$R"; say '```'
 
+say ""; say "## 1b. Kernel-module packages (udebs) on the ISO that matter for loop-mounting"
+xorriso -indev "$ISO" -find /pool -type f -name '*.udeb' 2>/dev/null | tr -d "'" | sed 's|.*/||' | sort -u > "$OUT/udebs.txt"
+say "udebs on the ISO: $(wc -l < "$OUT/udebs.txt")"
+say '```'
+grep -E '^(loop|ext4|jbd|crc|mbcache|dm-|exfat|ntfs|fat|isofs|cdrom-core|usb-storage|squashfs|nls|iso-scan|hd-media|load-iso)' "$OUT/udebs.txt" >> "$R" || say "(none of loop, ext4, dm, exfat, ntfs, fat, isofs, iso-scan found)"
+say '```'
+
 # the installer kernel and initrd (amd64 layout)
 KDIR=""
 for d in install.amd install; do
@@ -44,6 +51,11 @@ for rd in "$KDIR"/initrd.gz "$KDIR"/gtk/initrd.gz; do
   say '```'
   unpack "$rd" | cpio -i --to-stdout --quiet var/lib/dpkg/status 2>/dev/null \
     | grep -E '^Package: (iso-scan|cdrom-detect|load-cdrom|hd-media|media-retriever|load-iso|cdrom-core|usb-storage-modules.*|ata-modules.*)' | sort -u >> "$R" || true
+  say '```'
+  say "key kernel modules inside this initrd:"; say '```'
+  for m in loop ext4 jbd2 vfat fat isofs udf exfat ntfs3 squashfs dm-mod brd usb-storage sr_mod xhci-pci; do
+    if grep -q "/${m}\.ko" "$OUT/list-$(echo "$n" | tr / _).txt"; then echo "  present: $m" >> "$R"; else echo "  missing: $m" >> "$R"; fi
+  done
   say '```'
   say "files mentioning iso-scan:"; say '```'
   grep -i 'iso-scan\|isoscan' "$OUT/list-$(echo "$n" | tr / _).txt" | head -15 >> "$R" || true
@@ -72,7 +84,8 @@ boot() { # label, qemu-extra..., -- append
 
 say ""; say "## 3. Boot experiments (installer started directly, serial console)"
 say ""; say "A is the control: the ISO as a real CD-ROM, the normal way. B is the Marsa case: the ISO as a file on an ext4 disk, found through \`iso-scan/filename=\`."
-APP="console=ttyS0 DEBIAN_FRONTEND=text priority=critical"
+# Preseed language and keyboard so the installer goes straight on to "detect installation media".
+APP="console=ttyS0 DEBIAN_FRONTEND=text priority=critical auto-install/enable=false debian-installer/locale=en_US.UTF-8 debian-installer/language=en debian-installer/country=US keyboard-configuration/xkb-keymap=us keyboard-configuration/layoutcode=us netcfg/get_hostname=marsa netcfg/get_domain=local"
 boot "A-as-cdrom" -cdrom "$ISO" -append "$APP"
 
 D="$OUT/disk"; rm -rf "$D"; mkdir -p "$D/isos"; cp "$ISO" "$D/isos/installer.iso"
