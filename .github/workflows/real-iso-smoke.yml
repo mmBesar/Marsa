@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf xorriso mtools e2fsprogs dosfstools grub-common grub2-common grub-efi-amd64-bin grub-pc-bin unifont
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf xorriso mtools e2fsprogs dosfstools grub-common grub2-common grub-efi-amd64-bin grub-pc-bin unifont build-essential bison flex gawk gettext autoconf automake python3 pkg-config curl patch xz-utils sbsigntool
       - run: scripts/build-boot-assets.sh assets
       - run: cargo build --release
       - name: Download and verify ISO
@@ -27,7 +27,7 @@ jobs:
         run: target/release/marsa inspect /tmp/test.iso
       - name: Boot (UEFI, serial)
         run: |
-          target/release/marsa image /tmp/s.img --size 8G --assets assets --iso /tmp/test.iso --serial --timeout 1 --default-iso /isos/test.iso --extra-params console=ttyS0
+          target/release/marsa image /tmp/s.img --size 8G --assets assets --secure-boot off --iso /tmp/test.iso --serial --timeout 1 --default-iso /isos/test.iso --extra-params console=ttyS0
           cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars.fd
           timeout 240 qemu-system-x86_64 -machine q35 -m 3G -display none -serial file:/tmp/serial.log \
             -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/vars.fd \
