@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::assets::{self, Assets};
 use crate::blockio::Slice;
+use crate::diag;
 use crate::partition::{self, DataFs, Layout, PartKind, Table, SECTOR};
 use crate::profile::ProfileSet;
 use crate::secureboot::{self, SbKey};
@@ -815,7 +816,9 @@ pub fn install_device(
     check_assets(o)?;
     // Desktops mount new sticks by themselves. The user already agreed to erase
     // this drive, so unmount it for them instead of asking them to.
+    diag::step("install: unmounting the drive");
     unmount_entries(&info.path, &|_| true, log)?;
+    diag::step("install: checking the drive's real capacity");
     if o.check_capacity && !is_loop {
         check_real_capacity(info, log)?;
     }
@@ -914,10 +917,13 @@ pub fn installed_secure_boot(target: &Path) -> Result<Option<String>> {
 
 /// Replace the boot files and menu on an existing stick. ISOs are not touched.
 pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<Layout> {
+    diag::step("update: starting");
     check_assets(o)?;
     let (mut f, layout, is_dev) = open_target(target)?;
+    diag::step("update: read the stick's partition table");
     let esp = esp_of(&layout)?;
     let mut data_mounted = false;
+    diag::step("update: unmounting the EFI partition if it is mounted");
     if is_dev {
         // Only what update rewrites has to be unmounted: the EFI partition (and the
         // whole disk). The data partition with your ISOs may stay mounted.
@@ -934,6 +940,7 @@ pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<L
         }
     }
     // Which signing key (if any) this update uses.
+    diag::step("update: reading which signing key the stick uses");
     let installed = {
         let slice = Slice::new(&mut f, esp.offset_bytes(), esp.size_bytes());
         fat::read_file(slice, secureboot::INFO_FILE)?
@@ -959,11 +966,13 @@ pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<L
             }
         },
     };
+    diag::step("update: preparing and signing the boot files");
     if key.is_some() && efi {
         require_secure_boot_assets(o)?;
     }
     let stage = tempfile::tempdir()?;
     stage_esp(o, stage.path(), key, efi)?;
+    diag::step("update: writing the EFI partition");
     let mut names = vec!["marsa", secureboot::KEY_FILE, "READ-ME-FIRST.txt"];
     if efi {
         names.push("EFI");
@@ -985,6 +994,7 @@ pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<L
     if data_mounted {
         log("the data partition is mounted, so its permissions were left alone (if you cannot copy files without sudo, run: chmod 777 on the mounted MARSA folder once)");
     } else if let Some(data) = layout.find(PartKind::Data) {
+        diag::step("update: making the data partition's top folder writable");
         let mut slice = Slice::new(&mut f, data.offset_bytes(), data.size_bytes());
         if ext4::open_root_folder(&mut slice)? {
             log("made the top folder of the data partition writable by everyone");
@@ -992,6 +1002,7 @@ pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<L
     }
 
     if o.targets.bios {
+        diag::step("update: writing the BIOS boot code");
         if let Some((lba, room)) = layout.bios_embed() {
             let mut sector0 = [0u8; 512];
             f.seek(SeekFrom::Start(0))?;
@@ -1009,6 +1020,7 @@ pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<L
             log("refreshed BIOS boot code");
         }
     }
+    diag::step("update: flushing and re-reading partitions");
     f.sync_all()?;
     if is_dev {
         if let Some(n) = target.file_name().and_then(|n| n.to_str()) {

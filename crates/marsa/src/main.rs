@@ -394,7 +394,10 @@ fn warn_missing(o: &Options) {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
-    let mut log = |m: &str| eprintln!("  {m}");
+    let mut log = |m: &str| {
+        marsa_core::diag::step(m);
+        eprintln!("  {m}");
+    };
     let Some(cmd) = cli.cmd else { return wizard() };
     match cmd {
         Cmd::Drives => {
@@ -711,7 +714,10 @@ fn wizard() -> Result<()> {
         bail!("cancelled, nothing was changed");
     }
     println!();
-    let mut log = |m: &str| println!("  • {m}");
+    let mut log = |m: &str| {
+        marsa_core::diag::step(m);
+        println!("  • {m}");
+    };
     let r = install::install_device(&info, &o, false, &mut log)?;
     println!(
         "\n  ✔ Done. This stick boots: {}.",
@@ -887,6 +893,7 @@ fn libvirt_xml(
 }
 
 fn main() -> ExitCode {
+    marsa_core::diag::install_crash_handler();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
