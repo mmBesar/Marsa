@@ -489,6 +489,14 @@ fn pe_checksum(b: &[u8], checksum_off: usize) -> u32 {
 // ---------------------------------------------------------------------------
 // Text that goes on the stick
 
+/// Folder on the EFI partition that holds the stick's own signing key.
+///
+/// Why the private key may live on the stick: Marsa's boot loader starts any
+/// kernel without checking it (owner trust), so the key protects nothing that a
+/// person holding the stick could not already change. What it buys is updating
+/// the stick from any computer, with no key file to carry around.
+pub const STICK_KEY_DIR: &str = "marsa/signing";
+
 pub fn info_text(fingerprint: &str) -> String {
     format!("fingerprint={fingerprint}\n")
 }

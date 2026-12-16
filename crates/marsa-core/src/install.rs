@@ -128,6 +128,12 @@ fn stage_esp(o: &Options, dir: &Path, key: Option<&SbKey>, efi: bool) -> Result<
             dir.join(secureboot::INFO_FILE),
             secureboot::info_text(&k.fingerprint()),
         )?;
+        // The stick carries its own signing key, so it can be updated from any
+        // computer (see secureboot::STICK_KEY_DIR for why this is acceptable).
+        let kd = dir.join(secureboot::STICK_KEY_DIR);
+        std::fs::create_dir_all(&kd)?;
+        std::fs::write(kd.join("key.pem"), k.key_pem()?)?;
+        std::fs::write(kd.join("cert.pem"), k.cert_pem())?;
     }
     if efi {
         let boot = dir.join("EFI/BOOT");
@@ -156,6 +162,24 @@ fn stage_esp(o: &Options, dir: &Path, key: Option<&SbKey>, efi: bool) -> Result<
         }
     }
     Ok(())
+}
+
+/// The signing key stored on the stick itself; `None` unless it is there and its
+/// fingerprint matches the one the stick says it uses.
+fn key_from_stick(
+    f: &mut std::fs::File,
+    esp: &partition::Part,
+    fingerprint: &str,
+) -> Option<SbKey> {
+    let mut read = |name: &str| -> Option<String> {
+        let slice = Slice::new(&mut *f, esp.offset_bytes(), esp.size_bytes());
+        let b = fat::read_file(slice, &format!("{}/{name}", secureboot::STICK_KEY_DIR)).ok()??;
+        String::from_utf8(b).ok()
+    };
+    let key = read("key.pem")?;
+    let cert = read("cert.pem")?;
+    let k = SbKey::from_pem(&key, &cert).ok()?;
+    (k.fingerprint() == fingerprint).then_some(k)
 }
 
 fn write_at<W: Write + Seek>(w: &mut W, offset: u64, data: &[u8]) -> Result<()> {
@@ -954,11 +978,16 @@ pub fn update(target: &Path, o: &Options, log: &mut dyn FnMut(&str)) -> Result<L
         SbChoice::Keep => match installed {
             None => None,
             Some(fp) => {
-                loaded = SbKey::load(&secureboot::key_dir()?, &fp)?;
+                let mut found = SbKey::load(&secureboot::key_dir()?, &fp)?;
+                if found.is_none() {
+                    // Not on this computer: the stick carries its own copy.
+                    found = key_from_stick(&mut f, &esp, &fp);
+                }
+                loaded = found;
                 if loaded.is_none() {
                     efi = false;
                     log(&format!(
-                        "this stick is Secure Boot capable, but its signing key ({}...) is not on this computer, so the boot files were left as they are. Run update from the computer that made the stick, or reinstall",
+                        "this stick is Secure Boot capable, but its signing key ({}...) is neither on this computer nor on the stick (a stick made by an older Marsa), so the boot files were left as they are. Run update once from the computer that made it, or add --secure-boot on to give the stick a new key",
                         &fp[..12]
                     ));
                 }

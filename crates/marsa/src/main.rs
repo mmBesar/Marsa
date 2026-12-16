@@ -353,7 +353,7 @@ fn print_secure_boot_help(secure_boot: &Option<String>, indent: &str) {
     let dir = secureboot::key_dir()
         .map(|d| d.display().to_string())
         .unwrap_or_default();
-    println!("{indent}The private key stays on THIS computer in {dir} (keep it; `marsa update` needs it).");
+    println!("{indent}The stick keeps its own signing key, so `marsa update` works from any computer. A copy is also in {dir}.");
 }
 
 fn describe_targets(t: &Targets) -> String {

@@ -35,10 +35,12 @@ firmware ──trusts──▶ Microsoft  ──signed──▶ shim (BOOTX64.EF
   (RSA 2048). It signs Marsa's GRUB (an Authenticode signature, written from the
   specification; checked in tests with `sbverify` and by booting under Secure Boot
   firmware). The certificate is `MARSA-KEY.cer` on the stick's EFI partition.
-* **The private key never goes on the stick.** It is kept in `~/.config/marsa/keys`
-  (`$MARSA_KEY_DIR` to change it; under `sudo` it is still *your* folder), mode 600.
-  `marsa keys` lists the keys. `marsa update` needs the key to sign the new boot files; on
-  a computer without it, `update` refreshes only the menu and theme and says so.
+* **The stick carries its own signing key** (`marsa/signing/` on the EFI partition), so
+  `marsa update` works from any computer, with no key file to carry around. A copy is also
+  kept in `~/.config/marsa/keys` (`$MARSA_KEY_DIR` to change it; under `sudo` it is still
+  *your* folder). This costs no protection: Marsa's boot loader starts any kernel without
+  checking it, so whoever holds the stick can already change what boots from it. Sticks made
+  by an older Marsa get the key on their next `update` from the computer that made them.
 * There is **no key shared between sticks**. A key that signs one stick cannot sign a
   boot loader for another, and another stick (or a malicious one) will not boot on a
   computer that only enrolled yours.
