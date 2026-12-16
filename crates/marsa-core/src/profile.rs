@@ -157,6 +157,7 @@ const BUILTIN: &[(&str, &str)] = &[
         include_str!("../profiles/fedora-live.toml"),
     ),
     ("anaconda.toml", include_str!("../profiles/anaconda.toml")),
+    ("void-live.toml", include_str!("../profiles/void-live.toml")),
     ("arch.toml", include_str!("../profiles/arch.toml")),
     (
         "generic-loopback.toml",

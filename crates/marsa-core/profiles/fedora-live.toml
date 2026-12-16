@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 id = "fedora-live"
-name = "Fedora live (dracut LiveOS)"
+name = "Fedora and other dracut live ISOs"
 family = "fedora"
 priority = 58
 status = "supported"

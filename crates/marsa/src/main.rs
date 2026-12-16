@@ -754,7 +754,31 @@ fn inspect(path: &Path) -> Result<()> {
     }
     let set = ProfileSet::builtin()?;
     match set.identify(&mut iso)? {
-        None => println!("profile:     none matched (will not be bootable by Marsa)"),
+        None => {
+            println!("profile:     none matched (will not be bootable by Marsa yet)");
+            println!("             If you report this ISO, please paste everything below.");
+            let mut names: Vec<String> = Vec::new();
+            if let Some(root) = iso.lookup("/")? {
+                for e in iso.list_dir(&root)? {
+                    names.push(if e.is_dir {
+                        format!("{}/", e.name)
+                    } else {
+                        e.name.clone()
+                    });
+                }
+            }
+            names.sort();
+            println!("top level:   {}", names.join("  "));
+            let c = marsa_core::profile::boot_file_candidates(&mut iso)?;
+            if c.is_empty() {
+                println!("kernel-like files: none found");
+            } else {
+                println!("kernel-like files:");
+                for f in c {
+                    println!("  {f}");
+                }
+            }
+        }
         Some(p) => {
             let st = p.status.as_str();
             println!("profile:     {} [{}]", p.id, st);

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "void-live"
+name = "Void Linux live"
+family = "void"
+priority = 60
+status = "experimental"
+note = "Void Linux live ISOs (dracut LiveOS images). Same boot method as Fedora live; kernel and initrd are found in /boot."
+
+[detect]
+all = ["/LiveOS"]
+label_prefix = ["VOID_LIVE"]
+
+[boot]
+native_loopback = false
+kernel = "/boot/vmlinuz"
+initrd = ["/boot/initrd"]
+discover = true
+params = "root=live:CDLABEL=${label} rd.live.image iso-scan/filename=${iso} quiet"
