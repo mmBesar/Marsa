@@ -5,10 +5,15 @@
 # Marsa profile can be written for them. Nothing is changed on your system and no
 # whole ISO is copied.
 #
-#   bash collect-iso-data.sh alpine.iso nixos.iso proxmox.iso debian-netinst.iso ...
+#   bash collect-iso-data.sh [--boot-files] alpine.iso nixos.iso ...
+#
+# --boot-files also copies the kernel and initrd (up to ~100 MB each) so the boot can
+# be reproduced and tested without the whole ISO.
 #
 # Needs: xorriso, python3, and gzip/xz/zstd for the initrd formats the ISO uses.
 set -u
+BOOTFILES=0
+if [ "${1:-}" = "--boot-files" ]; then BOOTFILES=1; shift; fi
 [ $# -ge 1 ] || { echo "usage: $0 file.iso [more.iso ...]"; exit 1; }
 command -v xorriso >/dev/null || { echo "xorriso is needed (sudo dnf install xorriso)"; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is needed"; exit 1; }
@@ -124,7 +129,7 @@ for iso in "$@"; do
       -o -name 'initramfs*' -o -name '*.img' -o -name '*.squashfs' -o -name '*.sfs' \) -exec lsdl >"$d/boot-files.txt"
 
   # initrds: look inside for the start script
-  X -find / -maxdepth 4 -type f \( -name 'initrd*' -o -name 'initramfs*' -o -name 'initrd.img' \) -size -300000k >"$d/initrd.list"
+  X -find / -maxdepth 8 -type f \( -name 'initrd*' -o -name 'initramfs*' -o -name 'initrd.img' \) -size -300000k >"$d/initrd.list"
   while IFS= read -r f; do
     f="${f#\'}"; f="${f%\'}"
     [ -n "$f" ] || continue
@@ -135,6 +140,22 @@ for iso in "$@"; do
     python3 -I "$HERE/initrd.py" "$tmp" "$d/initrd$(echo "$f" | tr '/' '_')" || true
   done <"$d/initrd.list"
   rm -f "$d/initrd.list"
+
+  if [ "$BOOTFILES" = 1 ]; then
+    mkdir -p "$d/bootfiles"
+    X -find / -maxdepth 8 -type f -size -100000k \( -name 'vmlinuz*' -o -name 'bzImage*' -o -name 'linux26' \
+        -o -name 'Image' -o -name 'Image.gz' -o -name 'initrd*' -o -name 'initramfs*' \) >"$d/bf.list"
+    nb=0
+    while IFS= read -r f; do
+      f="${f#\'}"; f="${f%\'}"
+      [ -n "$f" ] || continue
+      nb=$((nb+1)); [ $nb -gt 6 ] && break
+      mkdir -p "$d/bootfiles$(dirname "$f")"
+      X -extract "$f" "$d/bootfiles$f" >/dev/null
+    done <"$d/bf.list"
+    rm -f "$d/bf.list"
+    echo "  kernel and initrd copied"
+  fi
 
   # Debian installer: the kernel and the module packages that add loop and ext4
   if grep -qE "/install(\.amd|\.a64)?/vmlinuz" "$d/boot-files.txt" 2>/dev/null; then

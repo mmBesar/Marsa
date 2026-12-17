@@ -28,13 +28,15 @@ say() {
 }
 
 DATA=/marsa/data
-mkdir -p /proc /sys /dev "$DATA" 2>/dev/null
+# Mount devtmpfs before anything redirects to /dev/null: a redirect into an empty
+# /dev would create /dev/null as a plain file and upset the installer's own init.
 mounted_proc= mounted_sys= mounted_dev=
+[ -d /dev ] || mkdir /dev
+mount -t devtmpfs devtmpfs /dev && mounted_dev=1
+mkdir -p /proc /sys "$DATA" 2>/dev/null
 mount -t proc proc /proc 2>/dev/null && mounted_proc=1
 mount -t sysfs sysfs /sys 2>/dev/null && mounted_sys=1
-mount -t devtmpfs devtmpfs /dev 2>/dev/null && mounted_dev=1
 
-ARGS="$*"
 cmdline=" $(cat /proc/cmdline 2>/dev/null)"
 get() { # value of key=value, "key=value with spaces" or key="value"
 	case "$cmdline" in
@@ -59,6 +61,7 @@ UUID=$(get marsa_uuid)
 
 cleanup_and_run() {
 	[ -n "$mounted_dev" ] && umount -l /dev 2>/dev/null
+	[ -c /dev/null ] || rm -f /dev/null
 	[ -n "$mounted_sys" ] && umount -l /sys 2>/dev/null
 	[ -n "$mounted_proc" ] && umount -l /proc 2>/dev/null
 	# The installer's own /init, with the arguments the kernel gave us.
