@@ -84,7 +84,22 @@ pub struct Boot {
     /// in the usual places (see `DISCOVER_DIRS`). Needs exactly one initrd item.
     #[serde(default)]
     pub discover: bool,
+    /// The ISO's own GRUB config to hand over to (default `/boot/grub/loopback.cfg`).
+    /// NixOS, for example, uses `/EFI/BOOT/grub.cfg`.
+    #[serde(default)]
+    pub native_config: String,
+    /// Early-boot helper to run before the installer: `debian`, `alpine` or `proxmox`
+    /// (see `hooks/marsa-hook.sh`). Empty = none.
+    #[serde(default)]
+    pub hook: String,
+    /// Files inside the ISO (wildcards allowed, missing ones are skipped) that the
+    /// helper needs; the menu copies them into the initramfs as `/marsa/inject/<name>`.
+    #[serde(default)]
+    pub inject: Vec<String>,
 }
+
+/// The helpers `hook` can name.
+pub const HOOKS: &[&str] = &["debian", "alpine", "proxmox"];
 
 fn yes() -> bool {
     true
@@ -159,6 +174,12 @@ const BUILTIN: &[(&str, &str)] = &[
     ("anaconda.toml", include_str!("../profiles/anaconda.toml")),
     ("void-live.toml", include_str!("../profiles/void-live.toml")),
     ("arch.toml", include_str!("../profiles/arch.toml")),
+    ("alpine.toml", include_str!("../profiles/alpine.toml")),
+    (
+        "proxmox-ve.toml",
+        include_str!("../profiles/proxmox-ve.toml"),
+    ),
+    ("nixos.toml", include_str!("../profiles/nixos.toml")),
     (
         "generic-loopback.toml",
         include_str!("../profiles/generic-loopback.toml"),
@@ -233,6 +254,16 @@ impl Profile {
             }
             if b.discover && (b.initrd.len() != 1 || b.initrd[0].ends_with('?')) {
                 return bad("discover = true needs exactly one required initrd item".into());
+            }
+            if !b.hook.is_empty() && !HOOKS.contains(&b.hook.as_str()) {
+                return bad(format!("boot.hook `{}` is not one of {HOOKS:?}", b.hook));
+            }
+            for i in &b.inject {
+                check_alternatives(i)
+                    .map_err(|m| Error::Profile(format!("profile `{}`: inject: {m}", self.id)))?;
+            }
+            if !b.native_config.is_empty() && !b.native_config.starts_with('/') {
+                return bad("boot.native_config must be an absolute path inside the ISO".into());
             }
             check_params(&b.params)
                 .map_err(|m| Error::Profile(format!("profile `{}`: params: {m}", self.id)))?;

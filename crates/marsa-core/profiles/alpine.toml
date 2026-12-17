@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "alpine"
+name = "Alpine Linux"
+family = "alpine"
+priority = 58
+status = "experimental"
+note = "Alpine's start-up code looks for its boot media on disks, not for an ISO file. Marsa's early-boot helper opens the ISO first and shows it under /media, where Alpine looks for packages and its kernel modules."
+
+[detect]
+all = ["/.alpine-release", "/apks"]
+
+[boot]
+native_loopback = false
+kernel = "/boot/vmlinuz-*"
+initrd = ["/boot/initramfs-*"]
+params = "modules=loop,squashfs,sd-mod,usb-storage quiet"
+hook = "alpine"

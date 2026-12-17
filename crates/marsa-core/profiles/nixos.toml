@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "nixos"
+name = "NixOS installer"
+family = "nixos"
+priority = 58
+status = "experimental"
+note = "NixOS ISOs carry no loopback.cfg, but their own menu (/EFI/BOOT/grub.cfg) adds findiso= when Marsa says where the ISO is, and NixOS's start-up code then finds it. So Marsa hands over to that menu."
+
+[detect]
+all = ["/EFI/nixos-installer-image"]
+
+[boot]
+native_only = true
+native_config = "/EFI/BOOT/grub.cfg"

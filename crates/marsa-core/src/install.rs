@@ -112,6 +112,7 @@ fn stage_esp(o: &Options, dir: &Path, key: Option<&SbKey>, efi: bool) -> Result<
         grubgen::profiles_cfg(&o.profiles)?,
     )?;
     std::fs::write(grub.join("fonts/unicode.pf2"), o.assets.read(assets::FONT)?)?;
+    std::fs::write(grub.join("hook.sh"), include_str!("../hooks/marsa-hook.sh"))?;
     let accent = o.settings.accent()?;
     for f in theme::render(&o.settings.menu.theme, &accent, &o.settings.menu.title)? {
         std::fs::write(grub.join("theme").join(f.name), f.data)?;

@@ -3,9 +3,24 @@ id = "debian-installer"
 name = "Debian installer (netinst, DVD)"
 family = "debian"
 priority = 54
-status = "planned"
-note = "The installer initrd on these ISOs cannot find an ISO that is only a file on a USB stick (it needs the separate hd-media initrd). Support through an initrd helper is planned; until then Marsa recognises the ISO and says so instead of failing half way."
+status = "experimental"
+note = "Debian's installer only looks for its disc on a CD-ROM or a raw disk. Marsa's early-boot helper opens the ISO file first (adding the loop and ext4 drivers from the ISO itself) and shows it as the install disc."
 
 [detect]
 any = ["/install.amd/vmlinuz", "/install.a64/vmlinuz", "/install/vmlinuz"]
 none = ["/live", "/casper"]
+
+[boot]
+native_loopback = false
+kernel = "/install.amd/vmlinuz|/install.a64/vmlinuz|/install/vmlinuz"
+initrd = ["/install.amd/initrd.gz|/install.a64/initrd.gz|/install/initrd.gz"]
+params = "--- quiet"
+hook = "debian"
+inject = [
+  "/pool/main/l/linux-signed-amd64/loop-modules-*.udeb",
+  "/pool/main/l/linux-signed-arm64/loop-modules-*.udeb",
+  "/pool/main/l/linux/loop-modules-*.udeb",
+  "/pool/main/l/linux-signed-amd64/ext4-modules-*.udeb",
+  "/pool/main/l/linux-signed-arm64/ext4-modules-*.udeb",
+  "/pool/main/l/linux/ext4-modules-*.udeb",
+]

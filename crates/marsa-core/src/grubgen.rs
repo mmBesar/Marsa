@@ -196,17 +196,26 @@ fn boot_fn(p: &Profile) -> Result<String> {
         .ok_or_else(|| Error::Profile(format!("profile `{}` has no [boot] table", p.id)))?;
 
     // Prefer the distro's own loopback.cfg when the strategy and profile say so.
-    o.push_str("  set marsa_native=\n  if [ -f \"(loop)/boot/grub/loopback.cfg\" ]; then\n");
+    let native_cfg = if b.native_config.is_empty() {
+        "/boot/grub/loopback.cfg"
+    } else {
+        &b.native_config
+    };
+    o.push_str(&format!(
+        "  set marsa_native=\n  if [ -f \"(loop){native_cfg}\" ]; then\n"
+    ));
     o.push_str("    if [ \"$marsa_strategy\" = native ]; then\n      set marsa_native=1\n    fi\n");
     if b.native_loopback || b.native_only {
         o.push_str(
             "    if [ \"$marsa_strategy\" = auto ]; then\n      set marsa_native=1\n    fi\n",
         );
     }
-    o.push_str(
-        "  fi\n  if [ -n \"$marsa_native\" ]; then\n    marsa_native_boot\n    return 0\n  fi\n",
-    );
-    o.push_str("  if [ \"$marsa_strategy\" = native ]; then\n    echo \"Marsa: this ISO has no /boot/grub/loopback.cfg (strategy is 'native').\"\n    return 1\n  fi\n");
+    o.push_str(&format!(
+        "  fi\n  if [ -n \"$marsa_native\" ]; then\n    marsa_native_boot \"{native_cfg}\"\n    return 0\n  fi\n"
+    ));
+    o.push_str(&format!(
+        "  if [ \"$marsa_strategy\" = native ]; then\n    echo \"Marsa: this ISO has no {native_cfg} (strategy is 'native').\"\n    return 1\n  fi\n"
+    ));
     if b.native_only {
         o.push_str("  echo \"Marsa: this profile only works through the ISO's own loopback.cfg.\"\n  return 1\n}\n\n");
         return Ok(o);
@@ -248,8 +257,16 @@ fn boot_fn(p: &Profile) -> Result<String> {
         .split_whitespace()
         .map(|t| format!("\"{}\"", map_vars(t)))
         .collect();
+    let hook_params = if b.hook.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " rdinit=/marsa/hook.sh marsa_hook={} \"marsa_iso=${{marsa_iso}}\" marsa_uuid=${{marsa_data_uuid}}",
+            b.hook
+        )
+    };
     o.push_str(&format!(
-        "  linux \"$marsa_k\" {} $marsa_extra_params\n",
+        "  linux \"$marsa_k\" {}{hook_params} $marsa_extra_params\n",
         tokens.join(" ")
     ));
     if !initrd_vars.is_empty() {
@@ -261,10 +278,26 @@ fn boot_fn(p: &Profile) -> Result<String> {
             ));
         }
         o.push_str(&line);
+        if !b.hook.is_empty() {
+            // Copy the helper script and the files it needs into the initramfs
+            // (GRUB's `newc:` prefix wraps a file as an initramfs entry).
+            o.push_str("  set marsa_il=\"$marsa_il newc:/marsa/hook.sh:${prefix}/hook.sh\"\n");
+            for pat in &b.inject {
+                o.push_str(&inject_code(pat));
+            }
+        }
         o.push_str("  initrd $marsa_il\n");
     }
     o.push_str("  return 0\n}\n\n");
     Ok(o)
+}
+
+/// GRUB code that adds every file matching `pat` (inside the ISO) to `marsa_il`
+/// as `/marsa/inject/<file name>`.
+fn inject_code(pat: &str) -> String {
+    format!(
+        "  for marsa_x in (loop){pat}; do\n    if [ -f \"$marsa_x\" ]; then\n      regexp --set=1:marsa_bn '([^/]*)$' \"$marsa_x\"\n      set marsa_il=\"$marsa_il newc:/marsa/inject/${{marsa_bn}}:$marsa_x\"\n    fi\n  done\n"
+    )
 }
 
 /// GRUB code that sets `var` to `(loop)<first existing alternative>` or empty.
@@ -355,6 +388,34 @@ mod tests {
         assert!(boot_fn(fedora).unwrap().contains("marsa_discover"));
         let ubuntu = set.get("ubuntu").unwrap();
         assert!(!boot_fn(ubuntu).unwrap().contains("marsa_discover"));
+    }
+
+    #[test]
+    fn helper_profiles_load_the_hook_and_their_files() {
+        let set = ProfileSet::builtin().unwrap();
+        let deb = boot_fn(set.get("debian-installer").unwrap()).unwrap();
+        assert!(deb.contains("rdinit=/marsa/hook.sh marsa_hook=debian"));
+        assert!(deb.contains("\"marsa_iso=${marsa_iso}\""));
+        assert!(deb.contains("newc:/marsa/hook.sh:${prefix}/hook.sh"));
+        assert!(deb.contains("(loop)/pool/main/l/linux-signed-arm64/loop-modules-*.udeb"));
+        assert!(deb.contains("newc:/marsa/inject/${marsa_bn}:$marsa_x"));
+        // Profiles without a helper stay untouched.
+        let ubuntu = boot_fn(set.get("ubuntu").unwrap()).unwrap();
+        assert!(!ubuntu.contains("hook.sh") && !ubuntu.contains("rdinit"));
+        for id in ["alpine", "proxmox-ve"] {
+            assert!(
+                boot_fn(set.get(id).unwrap()).unwrap().contains("hook.sh"),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn nixos_hands_over_to_its_own_menu() {
+        let set = ProfileSet::builtin().unwrap();
+        let f = boot_fn(set.get("nixos").unwrap()).unwrap();
+        assert!(f.contains("(loop)/EFI/BOOT/grub.cfg"));
+        assert!(f.contains("marsa_native_boot \"/EFI/BOOT/grub.cfg\""));
     }
 
     #[test]

@@ -793,8 +793,13 @@ fn inspect(path: &Path) -> Result<()> {
                 if r.discovered {
                     println!("             (not where the profile expects them; found by searching the usual places)");
                 }
-            } else if p.boot.as_ref().is_some_and(|b| b.native_only) {
-                println!("boot:        through the ISO's own /boot/grub/loopback.cfg");
+            } else if let Some(b) = p.boot.as_ref().filter(|b| b.native_only) {
+                let cfg = if b.native_config.is_empty() {
+                    "/boot/grub/loopback.cfg"
+                } else {
+                    &b.native_config
+                };
+                println!("boot:        through the ISO's own {cfg}");
             } else if p.boot.is_some() {
                 println!(
                     "warning:     profile matched but kernel/initrd were not found inside the ISO"

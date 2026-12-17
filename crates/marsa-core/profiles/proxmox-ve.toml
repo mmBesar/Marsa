@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "proxmox-ve"
+name = "Proxmox VE installer"
+family = "proxmox"
+priority = 58
+status = "experimental"
+note = "Proxmox's installer searches disks for its ISO. Marsa's early-boot helper opens the ISO file first and gives it to the installer as /proxmox.iso, a path the installer already supports."
+
+[detect]
+all = ["/.pve-cd-id.txt", "/pve-base.squashfs"]
+
+[boot]
+native_loopback = false
+kernel = "/boot/linux26"
+initrd = ["/boot/initrd.img"]
+params = "ro ramdisk_size=16777216 rw quiet splash=silent"
+hook = "proxmox"

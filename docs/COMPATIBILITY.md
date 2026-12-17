@@ -14,9 +14,9 @@ file on a Marsa stick. This list grows as more ISOs are tried; send yours.
 | Pop!_OS 26.04 | Pass | |
 | Fedora Everything netinst 45 | Pass | |
 | Fedora KDE Live 45 | **Fails** (fix pending test) | its kernel is not where Fedora's older ISOs keep it; see below |
-| Debian 13.7 netinst | **Not yet** | recognised, refused on purpose (see below) |
-| Debian testing netinst | **Not yet** | same |
-| Proxmox VE 9.2 | **Fails** | its installer needs an initrd helper too |
+| Debian 13.7 netinst | **Fixed, needs your test** | early-boot helper (see below); verified in QEMU with the real installer kernel up to media detection |
+| Debian testing netinst | **Fixed, needs your test** | same helper |
+| Proxmox VE 9.2 | **Fixed, needs your test** | helper gives the installer `/proxmox.iso` |
 
 ## ARM64
 
@@ -25,7 +25,7 @@ file on a Marsa stick. This list grows as more ISOs are tried; send yours.
 | Ubuntu 26.10 Desktop | Pass | |
 | Fedora Everything netinst 45 | Pass | |
 | Debian stable `mini.iso` | Pass | netboot image |
-| Debian testing netinst | **Not yet** | same as the x86_64 netinst |
+| Debian testing netinst | **Fixed, needs your test** | same helper (ARM64 kernel and drivers come from the ISO) |
 
 ## Why some fail
 
@@ -46,3 +46,23 @@ file on a Marsa stick. This list grows as more ISOs are tried; send yours.
   live). Not boot-tested yet.
 
 Windows ISOs are not supported yet.
+
+
+## Alpine and NixOS
+
+- **Alpine 3.25** (`alpine`): new profile that uses the early-boot helper, which shows
+  the ISO under `/media` where Alpine's start-up code looks for packages and modules.
+  *Needs your test.*
+- **NixOS 26.11** (`nixos`): the ISO has no `loopback.cfg`, so Marsa hands over to its
+  own `/EFI/BOOT/grub.cfg`, which adds `findiso=` when told where the ISO is.
+  Verified in QEMU up to starting the NixOS kernel. *Needs your test.*
+
+## The early-boot helper
+
+Some installers only look for their ISO on a disc or a raw disk. For those, the menu
+starts the kernel with `rdinit=/marsa/hook.sh`: a short shell script (it works the
+same on x86_64 and ARM64) that runs first, finds your ISO on the stick, shows it to
+the installer the way it expects, and then starts the installer's own `/init`. For
+Debian it also copies the loop and ext4 drivers from the ISO itself into the early
+system, because the installer does not ship them. If anything fails it says so on the
+console and still starts the installer. Source: `crates/marsa-core/hooks/marsa-hook.sh`.
