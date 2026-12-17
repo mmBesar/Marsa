@@ -145,11 +145,15 @@ for iso in "$@"; do
     mkdir -p "$d/bootfiles"
     X -find / -maxdepth 8 -type f -size -100000k \( -name 'vmlinuz*' -o -name 'bzImage*' -o -name 'linux26' \
         -o -name 'Image' -o -name 'Image.gz' -o -name 'initrd*' -o -name 'initramfs*' \) >"$d/bf.list"
-    nb=0
+    # one kernel and one initrd are enough to reproduce the boot
+    gotk= goti=
     while IFS= read -r f; do
       f="${f#\'}"; f="${f%\'}"
       [ -n "$f" ] || continue
-      nb=$((nb+1)); [ $nb -gt 6 ] && break
+      case "$(basename "$f")" in
+      initrd*|initramfs*) [ -n "$goti" ] && continue; goti=1 ;;
+      *) [ -n "$gotk" ] && continue; gotk=1 ;;
+      esac
       mkdir -p "$d/bootfiles$(dirname "$f")"
       X -extract "$f" "$d/bootfiles$f" >/dev/null
     done <"$d/bf.list"
@@ -176,7 +180,17 @@ for iso in "$@"; do
   fi
 done
 
-ARCHIVE="$PWD/marsa-iso-data.tar.gz"
+STAMP=$(date +%H%M%S)
+ARCHIVE="$PWD/marsa-iso-data-$STAMP.tar.gz"
 tar -C "$(dirname "$OUT")" -czf "$ARCHIVE" marsa-iso-data
 echo
-echo "Done: $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1)). Please send me this one file."
+SIZE=$(stat -c %s "$ARCHIVE")
+if [ "$SIZE" -gt 26000000 ]; then
+  split -b 25M -d "$ARCHIVE" "$ARCHIVE.part"
+  rm -f "$ARCHIVE"
+  echo "Done. It was large, so it was cut into pieces of at most 25 MB:"
+  ls -1 "$ARCHIVE".part* | sed 's/^/  /'
+  echo "Please send me all of those files."
+else
+  echo "Done: $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1)). Please send me this one file."
+fi
