@@ -70,7 +70,7 @@ cleanup_and_run() {
 	# redirect to /dev/null (an empty /dev would get a plain file of that name).
 	[ -n "$mounted_sys" ] && umount -l /sys 2>/dev/null
 	[ -n "$mounted_proc" ] && umount -l /proc 2>/dev/null
-	[ -n "$mounted_dev" ] && umount -l /dev
+	[ -n "$mounted_dev" ] && umount -l /dev 2>&-
 	[ -c /dev/null ] || rm -f /dev/null
 	# The installer's own /init, with the arguments the kernel gave us.
 	if [ -x /init ]; then
@@ -113,10 +113,13 @@ unpack_injected() {
 
 # Bring up the storage controllers (USB, SATA, NVMe, SD...) the way hotplug would.
 coldplug() {
-	for m in usb-storage uas sd_mod xhci_pci ehci_pci ahci nvme virtio_blk mmc_block; do mod "$m"; done
-	for f in $(find /sys/devices -name modalias 2>/dev/null); do
-		a=$(cat "$f" 2>/dev/null)
-		[ -n "$a" ] && mod "$a"
+	for m in usb-storage uas sd_mod xhci_pci ehci_pci ohci_pci uhci_hcd ahci nvme virtio_blk virtio_scsi mmc_block sdhci_pci; do mod "$m"; done
+	# Only the drivers a storage device needs (the installer starts udev itself later);
+	# loading everything the machine has made booting very slow.
+	for a in $(find /sys/devices -name modalias -exec cat {} + 2>/dev/null); do
+		case "$a" in
+		pci:*bc01sc* | usb:*ic08* | virtio:d00000002v* | virtio:d00000008v* | mmc:*) mod "$a" ;;
+		esac
 	done
 }
 

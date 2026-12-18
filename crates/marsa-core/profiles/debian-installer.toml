@@ -4,14 +4,15 @@ name = "Debian installer (netinst, DVD)"
 family = "debian"
 priority = 54
 status = "experimental"
-note = "Debian's installer only looks for its disc on a CD-ROM or a raw disk. Marsa's early-boot helper opens the ISO file first (adding the loop and ext4 drivers from the ISO itself) and shows it as the install disc."
+note = "Shows the ISO's own menu (graphical install, expert, rescue...). Debian's installer only looks for its disc on a CD-ROM or a raw disk. Marsa's early-boot helper opens the ISO file first (adding the loop and ext4 drivers from the ISO itself) and shows it as the install disc."
 
 [detect]
 any = ["/install.amd/vmlinuz", "/install.a64/vmlinuz", "/install/vmlinuz"]
 none = ["/live", "/casper"]
 
 [boot]
-native_loopback = false
+native_loopback = true
+native_config = "/boot/grub/grub.cfg"
 kernel = "/install.amd/vmlinuz|/install.a64/vmlinuz|/install/vmlinuz"
 initrd = ["/install.amd/initrd.gz|/install.a64/initrd.gz|/install/initrd.gz"]
 params = "--- quiet"

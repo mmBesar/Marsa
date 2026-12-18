@@ -72,9 +72,14 @@ console and still starts the installer. Source: `crates/marsa-core/hooks/marsa-h
 Marsa's GRUB (UEFI builds) carries three small patches in `patches/grub/`:
 `0002` lets a menu script read the disk blocks a file occupies, `0003` lets it add the
 helper (and extra files) to the initrd and extra words to the kernel command line even
-when the ISO's own menu starts the kernel, and `0004` makes GRUB read ext4 files that
-start with a hole. With the block list the helper can present the ISO to the installer
+when the ISO's own menu starts the kernel, `0004` makes GRUB read ext4 files that
+start with a hole, and `0005` puts the helper's parameters before a `---` separator so
+they are not copied into an installed Debian's boot options. With the block list the helper can present the ISO to the installer
 as a plain disc even where the installer's initrd has no ext4 driver (NixOS). A file
 stored in several pieces is joined with the device mapper. If anything in that chain is
 missing, the helper falls back to mounting the stick and attaching the file. The BIOS
 boot image is unpatched distro GRUB, so BIOS uses the fallback.
+
+Debian netinst/DVD ISOs now open **their own menu** (Graphical install, Install, Advanced
+options, rescue...), with the helper added to whichever entry you pick. The helper only
+loads the drivers a storage device needs, so it adds very little to the boot time.

@@ -201,8 +201,12 @@ fn boot_fn(p: &Profile) -> Result<String> {
     let native_hook = if b.hook.is_empty() {
         String::new()
     } else {
+        let mut inj = String::from("    set marsa_il=\n");
+        for pat in &b.inject {
+            inj.push_str(&inject_code(pat));
+        }
         format!(
-            "    blocklist \"($marsa_data)${{marsa_iso}}\"\n    set marsa_initrd_extra=\"newc:/marsa/hook.sh:${{prefix}}/hook.sh\"\n    set marsa_cmdline_extra=\"rdinit=/marsa/hook.sh marsa_hook={} \\\"marsa_iso=${{marsa_iso}}\\\" marsa_uuid=${{marsa_data_uuid}} marsa_blocks=${{blocklist}}\"\n    export marsa_initrd_extra marsa_cmdline_extra\n",
+            "    blocklist \"($marsa_data)${{marsa_iso}}\"\n{inj}    set marsa_initrd_extra=\"newc:/marsa/hook.sh:${{prefix}}/hook.sh $marsa_il\"\n    set marsa_cmdline_extra=\"rdinit=/marsa/hook.sh marsa_hook={} \\\"marsa_iso=${{marsa_iso}}\\\" marsa_uuid=${{marsa_data_uuid}} marsa_blocks=${{blocklist}}\"\n    export marsa_initrd_extra marsa_cmdline_extra\n",
             b.hook
         )
     };
