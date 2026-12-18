@@ -74,7 +74,9 @@ Marsa's GRUB (UEFI builds) carries three small patches in `patches/grub/`:
 helper (and extra files) to the initrd and extra words to the kernel command line even
 when the ISO's own menu starts the kernel, `0004` makes GRUB read ext4 files that
 start with a hole, and `0005` puts the helper's parameters before a `---` separator so
-they are not copied into an installed Debian's boot options. With the block list the helper can present the ISO to the installer
+they are not copied into an installed Debian's boot options, and `0006` makes the block
+list come from the file system's index alone, so a multi-gigabyte ISO is not read from the
+stick just to find where it is. With the block list the helper can present the ISO to the installer
 as a plain disc even where the installer's initrd has no ext4 driver (NixOS). A file
 stored in several pieces is joined with the device mapper. If anything in that chain is
 missing, the helper falls back to mounting the stick and attaching the file. The BIOS
