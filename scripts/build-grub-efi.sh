@@ -53,7 +53,7 @@ make -j"$(nproc)" >make.log 2>&1 || { tail -40 make.log; exit 1; }
 MODS=""
 for m in normal configfile test regexp echo ls cat help true sleep halt reboot minicmd gzio \
   part_msdos part_gpt fat exfat ntfs ext2 btrfs xfs iso9660 udf loopback \
-  search search_label search_fs_uuid search_fs_file probe linux chain boot \
+  search search_label search_fs_uuid search_fs_file probe blocklist linux chain boot \
   serial terminal terminfo all_video video video_fb font gfxterm gfxmenu png \
   gettext read loadenv efi_gop efifwsetup $EXTRA; do
   [ -f "grub-core/$m.mod" ] && MODS="$MODS $m"

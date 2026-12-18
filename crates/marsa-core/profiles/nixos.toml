@@ -4,7 +4,7 @@ name = "NixOS installer"
 family = "nixos"
 priority = 58
 status = "experimental"
-note = "NixOS ISOs carry no loopback.cfg, but their own menu (/EFI/BOOT/grub.cfg) adds findiso= when Marsa says where the ISO is, and NixOS's start-up code then finds it. So Marsa hands over to that menu."
+note = "NixOS ISOs carry no loopback.cfg and 26.11 ignores findiso=. Marsa hands over to the ISO's own menu (/EFI/BOOT/grub.cfg) but first adds its early-boot helper, which shows the ISO to NixOS as a disc."
 
 [detect]
 all = ["/EFI/nixos-installer-image"]
@@ -12,3 +12,4 @@ all = ["/EFI/nixos-installer-image"]
 [boot]
 native_only = true
 native_config = "/EFI/BOOT/grub.cfg"
+hook = "nixos"

@@ -1,0 +1,85 @@
+--- a/grub-core/commands/blocklist.c	2026-12-17 22:17:59.929178112 +0200
++++ b/grub-core/commands/blocklist.c	2026-12-17 22:18:09.505523966 +0200
+@@ -25,6 +25,7 @@
+ #include <grub/partition.h>
+ #include <grub/command.h>
+ #include <grub/i18n.h>
++#include <grub/env.h>
+ 
+ GRUB_MOD_LICENSE ("GPLv3+");
+ 
+@@ -37,19 +38,52 @@
+   grub_disk_addr_t part_start;
+ };
+ 
++/* Marsa: the block list is also kept in the environment variable "blocklist",
++   so a GRUB script can pass it on (the command only prints it otherwise).  */
++static char marsa_list[1024];
++static grub_size_t marsa_len;
++
++static void
++marsa_add (const char *s)
++{
++  grub_size_t n = grub_strlen (s);
++
++  if (marsa_len + n < sizeof (marsa_list))
++    {
++      grub_memcpy (marsa_list + marsa_len, s, n + 1);
++      marsa_len += n;
++    }
++}
++
+ /* Helper for grub_cmd_blocklist.  */
+ static void
+ print_blocklist (grub_disk_addr_t sector, unsigned num,
+ 		 unsigned offset, unsigned length, struct blocklist_ctx *ctx)
+ {
++  char tmp[64];
++
+   if (ctx->num_entries++)
+-    grub_printf (",");
++    {
++      grub_printf (",");
++      marsa_add (",");
++    }
+ 
+   grub_printf ("%llu", (unsigned long long) (sector - ctx->part_start));
++  grub_snprintf (tmp, sizeof (tmp), "%llu",
++		 (unsigned long long) (sector - ctx->part_start));
++  marsa_add (tmp);
+   if (num > 0)
+-    grub_printf ("+%u", num);
++    {
++      grub_printf ("+%u", num);
++      grub_snprintf (tmp, sizeof (tmp), "+%u", num);
++      marsa_add (tmp);
++    }
+   if (offset != 0 || length != 0)
+-    grub_printf ("[%u-%u]", offset, offset + length);
++    {
++      grub_printf ("[%u-%u]", offset, offset + length);
++      grub_snprintf (tmp, sizeof (tmp), "[%u-%u]", offset, offset + length);
++      marsa_add (tmp);
++    }
+ }
+ 
+ /* Helper for grub_cmd_blocklist.  */
+@@ -123,6 +157,9 @@
+   if (argc < 1)
+     return grub_error (GRUB_ERR_BAD_ARGUMENT, N_("filename expected"));
+ 
++  marsa_len = 0;
++  marsa_list[0] = 0;
++
+   file = grub_file_open (args[0], GRUB_FILE_TYPE_PRINT_BLOCKLIST
+ 			 | GRUB_FILE_TYPE_NO_DECOMPRESS);
+   if (! file)
+@@ -145,6 +182,8 @@
+ 
+   grub_file_close (file);
+ 
++  grub_env_set ("blocklist", marsa_list);
++
+   return grub_errno;
+ }
+ 

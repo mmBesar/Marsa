@@ -1,0 +1,131 @@
+--- a/grub-core/loader/linux.c	2026-12-17 22:21:03.481189908 +0200
++++ b/grub-core/loader/linux.c	2026-12-17 22:21:03.495984748 +0200
+@@ -2,6 +2,7 @@
+ #include <grub/err.h>
+ #include <grub/linux.h>
+ #include <grub/misc.h>
++#include <grub/env.h>
+ #include <grub/file.h>
+ #include <grub/mm.h>
+ #include <grub/safemath.h>
+@@ -162,9 +163,9 @@
+   return GRUB_ERR_NONE;
+ }
+ 
+-grub_err_t
+-grub_initrd_init (int argc, char *argv[],
+-		  struct grub_linux_initrd_context *initrd_ctx)
++static grub_err_t
++marsa_initrd_init (int argc, char *argv[],
++		   struct grub_linux_initrd_context *initrd_ctx)
+ {
+   int i;
+   int newc = 0;
+@@ -261,6 +262,52 @@
+   return grub_error (GRUB_ERR_OUT_OF_RANGE, N_("overflow is detected"));
+ }
+ 
++/* Marsa: files listed in the environment variable "marsa_initrd_extra" (space
++   separated, "newc:/name:/path" form) are added after the files given to
++   "initrd", so a boot menu can put a helper into an ISO's own boot entries.  */
++grub_err_t
++grub_initrd_init (int argc, char *argv[],
++		  struct grub_linux_initrd_context *initrd_ctx)
++{
++  const char *extra = grub_env_get ("marsa_initrd_extra");
++  char *copy, *p;
++  char **nargv;
++  int n = 0, i;
++  grub_err_t err;
++
++  if (!extra || !*extra)
++    return marsa_initrd_init (argc, argv, initrd_ctx);
++
++  copy = grub_strdup (extra);
++  if (!copy)
++    return grub_errno;
++  for (p = copy; *p; p++)
++    if (*p != ' ' && (p == copy || p[-1] == ' ' || p[-1] == 0))
++      n++;
++  nargv = grub_calloc (argc + n + 1, sizeof (nargv[0]));
++  if (!nargv)
++    {
++      grub_free (copy);
++      return grub_errno;
++    }
++  for (i = 0; i < argc; i++)
++    nargv[i] = argv[i];
++  for (p = copy; *p;)
++    {
++      while (*p == ' ')
++	*p++ = 0;
++      if (!*p)
++	break;
++      nargv[argc++] = p;
++      while (*p && *p != ' ')
++	p++;
++    }
++  err = marsa_initrd_init (argc, nargv, initrd_ctx);
++  grub_free (nargv);
++  grub_free (copy);
++  return err;
++}
++
+ grub_size_t
+ grub_get_initrd_size (struct grub_linux_initrd_context *initrd_ctx)
+ {
+--- a/grub-core/lib/cmdline.c	2026-12-17 22:21:03.483900810 +0200
++++ b/grub-core/lib/cmdline.c	2026-12-17 22:21:03.496097779 +0200
+@@ -19,6 +19,7 @@
+ 
+ #include <grub/lib/cmdline.h>
+ #include <grub/misc.h>
++#include <grub/env.h>
+ 
+ static unsigned int check_arg (char *c, int *has_space)
+ {
+@@ -50,12 +51,18 @@
+   int i;
+   unsigned int size = 0;
+ 
++  const char *marsa_extra = grub_env_get ("marsa_cmdline_extra");
++
+   for (i = 0; i < argc; i++)
+     {
+       size += check_arg (argv[i], 0);
+       size++; /* Separator space or NULL.  */
+     }
+ 
++  /* Marsa: raw extra kernel parameters set by the boot menu.  */
++  if (marsa_extra && *marsa_extra)
++    size += grub_strlen (marsa_extra) + 1;
++
+   if (size == 0)
+     size = 1;
+ 
+@@ -69,6 +76,7 @@
+   int i, space;
+   unsigned int arg_size;
+   char *c, *orig_buf = buf;
++  const char *marsa_extra = grub_env_get ("marsa_cmdline_extra");
+ 
+   for (i = 0; i < argc; i++)
+     {
+@@ -99,6 +107,17 @@
+       *buf++ = ' ';
+     }
+ 
++  /* Marsa: raw extra kernel parameters set by the boot menu.  */
++  if (marsa_extra && *marsa_extra && size > grub_strlen (marsa_extra) + 1)
++    {
++      grub_size_t l = grub_strlen (marsa_extra);
++
++      grub_memcpy (buf, marsa_extra, l);
++      buf += l;
++      *buf++ = ' ';
++      i++;
++    }
++
+   /* Replace last space with null.  */
+   if (i)
+     buf--;

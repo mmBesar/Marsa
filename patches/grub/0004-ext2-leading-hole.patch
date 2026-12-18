@@ -1,0 +1,16 @@
+--- a/grub-core/fs/ext2.c
++++ b/grub-core/fs/ext2.c
+@@ -530,10 +530,9 @@
+             }
+         }
+       else
+-        {
+-          grub_error (GRUB_ERR_BAD_FS, "something wrong with extent");
+-	  ret = -1;
+-        }
++        /* Marsa: the block lies before the file's first extent, which is a hole
++           (a sparse file), not a damaged file system. Holes read as zeros.  */
++        ret = 0;
+ 
+       if (leaf != (struct grub_ext4_extent_header *) inode->blocks.dir_blocks)
+ 	grub_free (leaf);

@@ -39,7 +39,7 @@ fi
 # Modules every target gets (filtered to what exists for that target).
 COMMON="normal configfile test regexp echo ls cat help true sleep halt reboot minicmd gzio \
 part_msdos part_gpt fat exfat ntfs ext2 btrfs xfs iso9660 udf loopback \
-search search_label search_fs_uuid search_fs_file probe linux chain boot \
+search search_label search_fs_uuid search_fs_file probe blocklist linux chain boot \
 serial terminal terminfo all_video video video_fb font gfxterm gfxmenu png \
 gettext read loadenv"
 

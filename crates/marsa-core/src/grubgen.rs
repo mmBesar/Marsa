@@ -196,6 +196,16 @@ fn boot_fn(p: &Profile) -> Result<String> {
         .ok_or_else(|| Error::Profile(format!("profile `{}` has no [boot] table", p.id)))?;
 
     // Prefer the distro's own loopback.cfg when the strategy and profile say so.
+    // When the ISO's own menu does the booting, GRUB adds the helper and its
+    // parameters to whatever entry the user picks (see patches/grub/0003).
+    let native_hook = if b.hook.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "    blocklist \"($marsa_data)${{marsa_iso}}\"\n    set marsa_initrd_extra=\"newc:/marsa/hook.sh:${{prefix}}/hook.sh\"\n    set marsa_cmdline_extra=\"rdinit=/marsa/hook.sh marsa_hook={} \\\"marsa_iso=${{marsa_iso}}\\\" marsa_uuid=${{marsa_data_uuid}} marsa_blocks=${{blocklist}}\"\n    export marsa_initrd_extra marsa_cmdline_extra\n",
+            b.hook
+        )
+    };
     let native_cfg = if b.native_config.is_empty() {
         "/boot/grub/loopback.cfg"
     } else {
@@ -211,7 +221,7 @@ fn boot_fn(p: &Profile) -> Result<String> {
         );
     }
     o.push_str(&format!(
-        "  fi\n  if [ -n \"$marsa_native\" ]; then\n    marsa_native_boot \"{native_cfg}\"\n    return 0\n  fi\n"
+        "  fi\n  if [ -n \"$marsa_native\" ]; then\n{native_hook}    marsa_native_boot \"{native_cfg}\"\n    return 0\n  fi\n"
     ));
     o.push_str(&format!(
         "  if [ \"$marsa_strategy\" = native ]; then\n    echo \"Marsa: this ISO has no {native_cfg} (strategy is 'native').\"\n    return 1\n  fi\n"
@@ -261,10 +271,14 @@ fn boot_fn(p: &Profile) -> Result<String> {
         String::new()
     } else {
         format!(
-            " rdinit=/marsa/hook.sh marsa_hook={} \"marsa_iso=${{marsa_iso}}\" marsa_uuid=${{marsa_data_uuid}}",
+            " rdinit=/marsa/hook.sh marsa_hook={} \"marsa_iso=${{marsa_iso}}\" marsa_uuid=${{marsa_data_uuid}} marsa_blocks=${{blocklist}}",
             b.hook
         )
     };
+    if !b.hook.is_empty() {
+        // Needs to run before the kernel line is built: it fills ${blocklist}.
+        o.push_str("  blocklist \"($marsa_data)${marsa_iso}\"\n");
+    }
     o.push_str(&format!(
         "  linux \"$marsa_k\" {}{hook_params} $marsa_extra_params\n",
         tokens.join(" ")

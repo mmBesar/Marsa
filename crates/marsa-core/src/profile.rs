@@ -99,7 +99,7 @@ pub struct Boot {
 }
 
 /// The helpers `hook` can name.
-pub const HOOKS: &[&str] = &["debian", "alpine", "proxmox"];
+pub const HOOKS: &[&str] = &["debian", "alpine", "proxmox", "nixos"];
 
 fn yes() -> bool {
     true
