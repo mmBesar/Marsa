@@ -157,6 +157,9 @@ struct Common {
     /// Menu title
     #[arg(long)]
     title: Option<String>,
+    /// Order of the ISOs in the menu
+    #[arg(long, value_parser = ["name", "scan"])]
+    sort: Option<String>,
     /// Seconds before the default entry boots (-1 waits forever)
     #[arg(long)]
     timeout: Option<i32>,
@@ -226,6 +229,9 @@ fn build_settings(c: &Common, base: Option<Settings>) -> Result<Settings> {
     }
     if let Some(v) = &c.title {
         s.menu.title = v.clone();
+    }
+    if let Some(v) = &c.sort {
+        s.menu.sort = v.clone();
     }
     if let Some(v) = c.timeout {
         s.menu.timeout = v;
@@ -586,6 +592,7 @@ fn default_common() -> Common {
         theme: None,
         accent: None,
         title: None,
+        sort: None,
         timeout: None,
         default_iso: None,
         serial: false,

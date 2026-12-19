@@ -35,6 +35,7 @@ pub fn settings_cfg(s: &Settings) -> Result<String> {
         "set marsa_show_paths={}\n",
         u8::from(s.menu.show_paths)
     ));
+    o.push_str(&format!("set marsa_sort={}\n", s.menu.sort));
     o.push_str(&format!("set marsa_data_label=\"{}\"\n", s.scan.data_label));
     let dirs: Vec<String> = s
         .scan

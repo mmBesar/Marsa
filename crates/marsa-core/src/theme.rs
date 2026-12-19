@@ -15,7 +15,7 @@ use crate::{Error, Result};
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
-    const fn hex(h: u32) -> Self {
+    pub const fn hex(h: u32) -> Self {
         Rgb(
             ((h >> 16) & 0xff) as u8,
             ((h >> 8) & 0xff) as u8,
@@ -289,11 +289,11 @@ terminal-font: \"{FONT}\"\n\
 \n\
 + label {{\n  left = 0\n  top = 7%\n  width = 100%\n  align = \"center\"\n  font = \"{FONT}\"\n  color = \"{acc}\"\n  text = \"{title}\"\n}}\n\
 \n\
-+ boot_menu {{\n  left = 14%\n  top = 17%\n  width = 72%\n  height = 64%\n  item_font = \"{FONT}\"\n  selected_item_font = \"{FONT}\"\n  item_color = \"{text}\"\n  selected_item_color = \"{sel}\"\n  item_height = 30\n  item_padding = 12\n  item_spacing = 14\n  icon_width = 0\n  icon_height = 0\n  item_icon_space = 0\n  menu_pixmap_style = \"box_*.png\"\n  selected_item_pixmap_style = \"select_*.png\"\n  scrollbar = true\n  scrollbar_width = 8\n  scrollbar_frame = \"scroll_frame_*.png\"\n  scrollbar_thumb = \"scroll_thumb_*.png\"\n}}\n\
++ boot_menu {{\n  left = 14%\n  top = 15%\n  width = 72%\n  height = 68%\n  item_font = \"{FONT}\"\n  selected_item_font = \"{FONT}\"\n  item_color = \"{text}\"\n  selected_item_color = \"{sel}\"\n  item_height = 32\n  item_padding = 8\n  item_spacing = 14\n  icon_width = 32\n  icon_height = 32\n  item_icon_space = 14\n  menu_pixmap_style = \"box_*.png\"\n  selected_item_pixmap_style = \"select_*.png\"\n  scrollbar = true\n  scrollbar_width = 14\n  scrollbar_frame = \"scroll_frame_*.png\"\n  scrollbar_thumb = \"scroll_thumb_*.png\"\n}}\n\
 \n\
-+ label {{\n  id = \"__timeout__\"\n  left = 0\n  top = 84%\n  width = 100%\n  align = \"center\"\n  font = \"{FONT}\"\n  color = \"{sub}\"\n  text = \"Booting in %d seconds\"\n}}\n\
++ label {{\n  id = \"__timeout__\"\n  left = 0\n  top = 86%\n  width = 100%\n  align = \"center\"\n  font = \"{FONT}\"\n  color = \"{sub}\"\n  text = \"Booting in %d seconds\"\n}}\n\
 \n\
-+ label {{\n  left = 0\n  top = 91%\n  width = 100%\n  align = \"center\"\n  font = \"{FONT}\"\n  color = \"{over}\"\n  text = \"Up/Down: select   Enter: boot   e: edit   c: console\"\n}}\n",
++ label {{\n  left = 0\n  top = 91%\n  width = 100%\n  align = \"center\"\n  font = \"{FONT}\"\n  color = \"{over}\"\n  text = \"Up/Down select   Enter boot   B internal drive   R reboot   P power off   F firmware\"\n}}\n",
         name = p.name,
         accent = accent,
         base = p.base.to_hex(),
@@ -305,6 +305,7 @@ terminal-font: \"{FONT}\"\n\
         over = p.overlay.to_hex(),
         title = title,
     );
+    files.extend(crate::icons::files(p.text, p.crust));
     files.push(ThemeFile {
         name: "theme.txt".into(),
         data: txt.into_bytes(),
@@ -418,8 +419,9 @@ mod tests {
             for (acc, _) in p.accents {
                 let f = render(p.id, acc, "Marsa").unwrap();
                 assert!(f.iter().any(|x| x.name == "theme.txt"));
-                // 4 styles x 9 pieces + theme.txt
-                assert_eq!(f.len(), 37, "{} / {acc}", p.id);
+                // 4 styles x 9 pieces + theme.txt + the icons
+                let icons = crate::icons::classes().len() + 5;
+                assert_eq!(f.len(), 37 + icons, "{} / {acc}", p.id);
             }
         }
     }

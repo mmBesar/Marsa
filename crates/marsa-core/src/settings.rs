@@ -48,6 +48,8 @@ pub struct MenuSettings {
     pub gfxmode: String,
     /// Show the folder in front of the ISO name.
     pub show_paths: bool,
+    /// Order of the ISOs in the menu: `name` (A to Z by path) or `scan` (as found).
+    pub sort: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,6 +93,7 @@ impl Default for MenuSettings {
             serial_speed: 115_200,
             gfxmode: "auto".into(),
             show_paths: true,
+            sort: "name".into(),
         }
     }
 }
@@ -154,6 +157,9 @@ impl Settings {
         let m = &self.menu;
         if !plain(&m.title) || m.title.len() > 60 {
             return bad("menu.title is too long or contains forbidden characters".into());
+        }
+        if m.sort != "name" && m.sort != "scan" {
+            return bad("menu.sort must be \"name\" or \"scan\"".into());
         }
         theme::check(
             &m.theme,

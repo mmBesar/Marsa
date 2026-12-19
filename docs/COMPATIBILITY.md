@@ -85,3 +85,22 @@ boot image is unpatched distro GRUB, so BIOS uses the fallback.
 Debian netinst/DVD ISOs now open **their own menu** (Graphical install, Install, Advanced
 options, rescue...), with the helper added to whichever entry you pick. The helper only
 loads the drivers a storage device needs, so it adds very little to the boot time.
+
+### The menu
+
+ISOs are listed A to Z (case ignored, folders first by path). Set `menu.sort = "scan"`
+(or `marsa image --sort scan`) to keep the order the file system returns. Each entry gets
+an icon chosen from the file name (original badges, not logos), and four system entries
+follow the ISOs: **Boot from internal drive** (`B`), **Reboot** (`R`), **Power off** (`P`)
+and, on UEFI, **UEFI firmware settings** (`F`). "Boot from internal drive" starts the first
+other boot loader it finds (Windows, Fedora, Ubuntu, Debian, openSUSE, Arch, systemd-boot
+or a generic one); if there is none it hands over to the firmware, which carries on with
+its next boot choice.
+
+### What has been boot-tested
+
+Checked in QEMU (UEFI, plus BIOS for the plain loopback case): synthetic ISOs for the
+common families, a **real** live-boot system (Ubuntu 24.04 kernel + live-boot, matched by
+the `debian-live` profile), the real Debian installer initrd and udebs, the real Alpine
+initramfs and the real NixOS initrd. Real-hardware reports from the maintainer's USB
+stick cover Ubuntu, Linux Mint, Pop!_OS, Fedora, Debian mini and Void.

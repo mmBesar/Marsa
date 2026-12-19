@@ -17,6 +17,7 @@ pub mod error;
 pub mod ext4;
 pub mod fat;
 pub mod grubgen;
+pub mod icons;
 pub mod install;
 pub mod iso9660;
 pub mod partition;

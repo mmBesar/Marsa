@@ -115,7 +115,11 @@ fn stage_esp(o: &Options, dir: &Path, key: Option<&SbKey>, efi: bool) -> Result<
     std::fs::write(grub.join("hook.sh"), include_str!("../hooks/marsa-hook.sh"))?;
     let accent = o.settings.accent()?;
     for f in theme::render(&o.settings.menu.theme, &accent, &o.settings.menu.title)? {
-        std::fs::write(grub.join("theme").join(f.name), f.data)?;
+        let path = grub.join("theme").join(&f.name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, f.data)?;
     }
     std::fs::write(dir.join("marsa/marsa.toml"), o.settings.to_toml())?;
     std::fs::write(dir.join("marsa/VERSION"), env!("CARGO_PKG_VERSION"))?;
