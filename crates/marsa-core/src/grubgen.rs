@@ -211,14 +211,20 @@ fn boot_fn(p: &Profile) -> Result<String> {
             b.hook
         )
     };
-    let native_cfg = if b.native_config.is_empty() {
-        "/boot/grub/loopback.cfg"
+    // `native_config` may list alternatives (`a|b|c`): the first one the ISO has wins.
+    let cands: Vec<&str> = if b.native_config.is_empty() {
+        vec!["/boot/grub/loopback.cfg"]
     } else {
-        &b.native_config
+        b.native_config.split('|').collect()
     };
-    o.push_str(&format!(
-        "  set marsa_native=\n  if [ -f \"(loop){native_cfg}\" ]; then\n"
-    ));
+    let native_cfg = cands.join(" or ");
+    o.push_str("  set marsa_nc=\n");
+    for c in &cands {
+        o.push_str(&format!(
+            "  if [ -z \"$marsa_nc\" -a -f \"(loop){c}\" ]; then\n    set marsa_nc=\"{c}\"\n  fi\n"
+        ));
+    }
+    o.push_str("  set marsa_native=\n  if [ -n \"$marsa_nc\" ]; then\n");
     o.push_str("    if [ \"$marsa_strategy\" = native ]; then\n      set marsa_native=1\n    fi\n");
     if b.native_loopback || b.native_only {
         o.push_str(
@@ -226,7 +232,7 @@ fn boot_fn(p: &Profile) -> Result<String> {
         );
     }
     o.push_str(&format!(
-        "  fi\n  if [ -n \"$marsa_native\" ]; then\n{native_hook}    marsa_native_boot \"{native_cfg}\"\n    return 0\n  fi\n"
+        "  fi\n  if [ -n \"$marsa_native\" ]; then\n{native_hook}    marsa_native_boot \"$marsa_nc\"\n    return 0\n  fi\n"
     ));
     o.push_str(&format!(
         "  if [ \"$marsa_strategy\" = native ]; then\n    echo \"Marsa: this ISO has no {native_cfg} (strategy is 'native').\"\n    return 1\n  fi\n"
@@ -434,7 +440,19 @@ mod tests {
         let set = ProfileSet::builtin().unwrap();
         let f = boot_fn(set.get("nixos").unwrap()).unwrap();
         assert!(f.contains("(loop)/EFI/BOOT/grub.cfg"));
-        assert!(f.contains("marsa_native_boot \"/EFI/BOOT/grub.cfg\""));
+        assert!(f.contains("set marsa_nc=\"/EFI/BOOT/grub.cfg\""));
+        assert!(f.contains("marsa_native_boot \"$marsa_nc\""));
+    }
+
+    #[test]
+    fn universal_fallback_tries_each_menu_in_order() {
+        let set = ProfileSet::builtin().unwrap();
+        let f = boot_fn(set.get("universal").unwrap()).unwrap();
+        let a = f.find("(loop)/boot/grub/loopback.cfg").unwrap();
+        let b = f.find("(loop)/boot/grub/grub.cfg").unwrap();
+        let c = f.find("(loop)/EFI/BOOT/grub.cfg").unwrap();
+        assert!(a < b && b < c);
+        assert!(f.contains("marsa_hook=generic"));
     }
 
     #[test]

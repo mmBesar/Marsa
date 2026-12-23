@@ -338,7 +338,7 @@ debian)
 	fi
 	say "the ISO is now the install disc (/cdrom)"
 	;;
-alpine | nixos)
+alpine | nixos | generic)
 	# These installers find their boot media by scanning block devices (Alpine's
 	# nlplug-findfs, NixOS by file system label) and skip anything already mounted.
 	# So only attach the ISO as a disc and let them mount it as for a USB stick.

@@ -99,7 +99,7 @@ pub struct Boot {
 }
 
 /// The helpers `hook` can name.
-pub const HOOKS: &[&str] = &["debian", "alpine", "proxmox", "nixos"];
+pub const HOOKS: &[&str] = &["debian", "alpine", "proxmox", "nixos", "generic"];
 
 fn yes() -> bool {
     true
@@ -184,6 +184,7 @@ const BUILTIN: &[(&str, &str)] = &[
         "generic-loopback.toml",
         include_str!("../profiles/generic-loopback.toml"),
     ),
+    ("universal.toml", include_str!("../profiles/universal.toml")),
 ];
 
 impl Profile {
@@ -262,7 +263,9 @@ impl Profile {
                 check_alternatives(i)
                     .map_err(|m| Error::Profile(format!("profile `{}`: inject: {m}", self.id)))?;
             }
-            if !b.native_config.is_empty() && !b.native_config.starts_with('/') {
+            if !b.native_config.is_empty()
+                && !b.native_config.split('|').all(|c| c.starts_with('/'))
+            {
                 return bad("boot.native_config must be an absolute path inside the ISO".into());
             }
             check_params(&b.params)
@@ -648,7 +651,7 @@ mod tests {
         assert!(set.get("ubuntu").is_some());
         assert!(set.get("generic-loopback").is_some());
         // generic fallback must come last
-        assert_eq!(set.iter().last().unwrap().id, "generic-loopback");
+        assert_eq!(set.iter().last().unwrap().id, "universal");
     }
 
     #[test]

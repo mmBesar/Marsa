@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+id = "universal"
+name = "Any ISO with its own boot menu (universal engine, experimental)"
+family = "generic"
+priority = -10
+status = "experimental"
+note = "Fallback for ISOs Marsa has no profile for: it opens the ISO's own boot menu and first adds the early-boot helper, which shows the ISO to the system as a disc with its real label."
+
+[detect]
+any = ["/boot/grub/loopback.cfg", "/boot/grub/grub.cfg", "/EFI/BOOT/grub.cfg", "/efi/boot/grub.cfg"]
+
+[boot]
+native_only = true
+native_config = "/boot/grub/loopback.cfg|/boot/grub/grub.cfg|/EFI/BOOT/grub.cfg|/efi/boot/grub.cfg"
+hook = "generic"
