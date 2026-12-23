@@ -80,7 +80,9 @@ stick just to find where it is. With the block list the helper can present the I
 as a plain disc even where the installer's initrd has no ext4 driver (NixOS). A file
 stored in several pieces is joined with the device mapper. If anything in that chain is
 missing, the helper falls back to mounting the stick and attaching the file. The BIOS
-boot image is unpatched distro GRUB, so BIOS uses the fallback.
+boot image is built from the same patched GRUB source as the UEFI one (falling
+back to the distro's GRUB only if that build is not possible), so BIOS gets the
+same helper, Debian's own menu and fast starts for big ISOs.
 
 Debian netinst/DVD ISOs now open **their own menu** (Graphical install, Install, Advanced
 options, rescue...), with the helper added to whichever entry you pick. The helper only
@@ -99,7 +101,7 @@ its next boot choice.
 
 ### What has been boot-tested
 
-Checked in QEMU (UEFI, plus BIOS for the plain loopback case): synthetic ISOs for the
+Checked in QEMU (UEFI, plus BIOS: synthetic ISOs and Debian's real installer menu through to its language screen): synthetic ISOs for the
 common families, a **real** live-boot system (Ubuntu 24.04 kernel + live-boot, matched by
 the `debian-live` profile), the real Debian installer initrd and udebs, the real Alpine
 initramfs and the real NixOS initrd. Real-hardware reports from the maintainer's USB

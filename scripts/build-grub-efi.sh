@@ -4,6 +4,7 @@
 # Build Marsa's EFI GRUB from the pinned upstream source plus our patch.
 #
 #   scripts/build-grub-efi.sh <x86_64-efi|arm64-efi> <output.efi>
+#   scripts/build-grub-efi.sh i386-pc <output-dir>      (BIOS: boot.img + core images)
 #
 # Needs: gcc make bison flex gawk gettext autoconf automake python3 pkg-config
 #        curl xz-utils patch
@@ -22,8 +23,9 @@ CACHE="${GRUB_CACHE:-${TMPDIR:-/tmp}/marsa-grub-cache}"
 mkdir -p "$CACHE"
 
 case "$TARGET" in
-  x86_64-efi) CPU=x86_64;  EXTRA="efi_uga" ;;
-  arm64-efi)  CPU=aarch64; EXTRA="" ;;
+  x86_64-efi) CPU=x86_64;  EXTRA="efi_uga"; PLAT=efi ;;
+  arm64-efi)  CPU=aarch64; EXTRA="";        PLAT=efi ;;
+  i386-pc)    CPU=i386;    EXTRA="biosdisk vbe vga video_bochs video_cirrus"; PLAT=pc ;;
   *) echo "error: unknown target $TARGET" >&2; exit 1 ;;
 esac
 
@@ -45,7 +47,7 @@ done
 touch "$SRC/grub-core/extra_deps.lst"   # missing from the tarball, make wants it
 
 mkdir "$WORK/build" && cd "$WORK/build"
-"$SRC/configure" --with-platform=efi --target="$CPU" \
+"$SRC/configure" --with-platform="$PLAT" --target="$CPU" \
   --disable-werror --disable-nls --disable-grub-mkfont --disable-grub-themes \
   --disable-grub-emu-sdl --disable-grub-emu-pci >configure.log 2>&1 || { tail -30 configure.log; exit 1; }
 make -j"$(nproc)" >make.log 2>&1 || { tail -40 make.log; exit 1; }
@@ -58,6 +60,16 @@ for m in normal configfile test regexp echo ls cat help true sleep halt reboot m
   gettext read loadenv efi_gop efifwsetup $EXTRA; do
   [ -f "grub-core/$m.mod" ] && MODS="$MODS $m"
 done
+
+if [ "$TARGET" = i386-pc ]; then
+  # BIOS: every module is baked into the core image; the ESP is partition 2.
+  mkdir -p "$OUTFILE"
+  cp grub-core/boot.img "$OUTFILE/boot.img"
+  ./grub-mkimage -O i386-pc -d grub-core -p "(,msdos2)$PREFIX" -o "$OUTFILE/core-msdos.img" $MODS
+  ./grub-mkimage -O i386-pc -d grub-core -p "(,gpt2)$PREFIX"   -o "$OUTFILE/core-gpt.img"   $MODS
+  echo "built: BIOS images in $OUTFILE (core $(stat -c %s "$OUTFILE/core-gpt.img") bytes), GRUB 2.12 + Marsa patches"
+  exit 0
+fi
 
 mkdir -p "$(dirname "$OUTFILE")"
 ./grub-mkimage --disable-shim-lock --sbat "$HERE/patches/grub/sbat.csv" \

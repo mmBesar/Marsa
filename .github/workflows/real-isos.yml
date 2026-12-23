@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Boots real, current distro ISOs through a Marsa stick in QEMU (UEFI x86_64) and
+# checks that the kernel starts. Weekly and on demand. Each ISO is its own job so
+# one distro changing its download address never hides the others.
+name: Real ISOs
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso mtools e2fsprogs dosfstools grub-common grub2-common grub-efi-amd64-bin grub-pc-bin unifont build-essential bison flex gawk gettext autoconf automake python3 pkg-config curl patch xz-utils sbsigntool
+      - run: scripts/build-boot-assets.sh assets
+      - run: MARSA_ASSETS_DIR="$PWD/assets" cargo build --release -p marsa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: marsa-real-iso-build
+          path: |
+            target/release/marsa
+            assets
+
+  boot:
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: alpine-standard
+            resolve: |
+              B=https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64
+              F=$(curl -fsSL $B/latest-releases.yaml | grep -o 'alpine-standard-[0-9.]*-x86_64.iso' | head -1)
+              echo "$B/$F"
+          - name: debian-mini
+            resolve: echo https://deb.debian.org/debian/dists/stable/main/installer-amd64/current/images/netboot/mini.iso
+          - name: debian-netinst
+            resolve: |
+              B=https://cdimage.debian.org/debian-cd/current/amd64/iso-cd
+              F=$(curl -fsSL $B/SHA256SUMS | grep -o 'debian-[0-9.]*-amd64-netinst.iso' | head -1)
+              echo "$B/$F"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: marsa-real-iso-build
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf xorriso mtools e2fsprogs dosfstools curl
+      - name: Download
+        env:
+          RESOLVE: ${{ matrix.resolve }}
+        run: |
+          URL=$(bash -c "$RESOLVE")
+          echo "ISO: $URL"
+          curl -fL --retry 3 -o "/tmp/${{ matrix.name }}.iso" "$URL"
+          ls -la "/tmp/${{ matrix.name }}.iso"
+      - name: What Marsa makes of it
+        run: |
+          chmod +x target/release/marsa
+          target/release/marsa inspect "/tmp/${{ matrix.name }}.iso"
+      - name: Boot it
+        run: |
+          chmod +x tests/qemu/*.sh
+          OUT_LOG=/tmp/serial.log tests/qemu/e2e-uefi.sh "$PWD/target/release/marsa" "$PWD/assets" "/tmp/${{ matrix.name }}.iso" 240
+          tail -n 40 /tmp/serial.log
+          grep -aiq "Linux version" /tmp/serial.log
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: serial-${{ matrix.name }}
+          path: /tmp/serial.log
+          if-no-files-found: ignore

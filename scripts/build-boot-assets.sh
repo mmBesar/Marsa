@@ -91,19 +91,28 @@ else
   if [ "${MARSA_NO_SHIM:-0}" != 1 ]; then "$HERE/fetch-shim.sh" "$OUT" || echo "warning: no shim; Secure Boot sticks will not be possible from these assets"; fi
 fi
 
-PC="$GRUB_LIB/i386-pc"
-if [ -d "$PC" ] && [ -f "$PC/boot.img" ]; then
-  mkdir -p "$OUT/i386-pc"
-  cp "$PC/boot.img" "$OUT/i386-pc/boot.img"
-  # The ESP is always partition 2 in Marsa's layouts.
-  # shellcheck disable=SC2046
-  "$MKIMAGE" -O i386-pc -d "$PC" -p "(,msdos2)$PREFIX" -o "$OUT/i386-pc/core-msdos.img" $(pick_modules "$PC" biosdisk vbe vga video_bochs video_cirrus)
-  # shellcheck disable=SC2046
-  "$MKIMAGE" -O i386-pc -d "$PC" -p "(,gpt2)$PREFIX"   -o "$OUT/i386-pc/core-gpt.img"   $(pick_modules "$PC" biosdisk vbe vga video_bochs video_cirrus)
-  echo "built: i386-pc core images ($(stat -c %s "$OUT/i386-pc/core-msdos.img") / $(stat -c %s "$OUT/i386-pc/core-gpt.img") bytes)"
+# BIOS. On an x86_64 machine it is built from the same patched GRUB source as the
+# EFI loader (so BIOS gets the same boot features); MARSA_GRUB_FROM_DISTRO=1 or a
+# build machine that cannot do it falls back to the distro's modules.
+if [ "${MARSA_GRUB_FROM_DISTRO:-0}" != 1 ] && [ "$(uname -m)" = x86_64 ] \
+   && "$HERE/build-grub-efi.sh" i386-pc "$OUT/i386-pc"; then
+  echo "owner-trust GRUB 2.12 (patches/grub)" > "$OUT/i386-pc/OWNER-TRUST"
   built+=("i386-pc")
 else
-  echo "skip: i386-pc (modules not installed)"
+  PC="$GRUB_LIB/i386-pc"
+  if [ -d "$PC" ] && [ -f "$PC/boot.img" ]; then
+    mkdir -p "$OUT/i386-pc"
+    cp "$PC/boot.img" "$OUT/i386-pc/boot.img"
+    # The ESP is always partition 2 in Marsa's layouts.
+    # shellcheck disable=SC2046
+    "$MKIMAGE" -O i386-pc -d "$PC" -p "(,msdos2)$PREFIX" -o "$OUT/i386-pc/core-msdos.img" $(pick_modules "$PC" biosdisk vbe vga video_bochs video_cirrus)
+    # shellcheck disable=SC2046
+    "$MKIMAGE" -O i386-pc -d "$PC" -p "(,gpt2)$PREFIX"   -o "$OUT/i386-pc/core-gpt.img"   $(pick_modules "$PC" biosdisk vbe vga video_bochs video_cirrus)
+    echo "built: i386-pc core images from the distro ($(stat -c %s "$OUT/i386-pc/core-msdos.img") / $(stat -c %s "$OUT/i386-pc/core-gpt.img") bytes)"
+    built+=("i386-pc")
+  else
+    echo "skip: i386-pc (modules not installed)"
+  fi
 fi
 
 [ "${#built[@]}" -gt 0 ] || { echo "error: nothing was built" >&2; exit 1; }
