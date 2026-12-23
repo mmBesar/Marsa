@@ -2,7 +2,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, universal]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -163,3 +163,29 @@ jobs:
         run: |
           cd dist && chmod +x marsa-linux-* && sha256sum marsa-linux-* > SHA256SUMS
           gh release create "${{ github.ref_name }}" marsa-linux-* SHA256SUMS --repo "${{ github.repository }}" --title "Marsa ${{ github.ref_name }}" --generate-notes
+
+  # Builds of the experimental `universal` branch are published as a rolling
+  # pre-release under their own names, so they can never replace or be
+  # mistaken for the stable programs.
+  preview:
+    if: github.ref == 'refs/heads/universal' && github.event_name == 'push'
+    needs: [boot-test, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: marsa-linux-*
+          merge-multiple: true
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          for f in marsa-linux-*; do mv "$f" "marsa-preview-${f#marsa-}"; done
+          chmod +x marsa-preview-linux-* && sha256sum marsa-preview-linux-* > SHA256SUMS
+          gh release delete preview --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          gh release create preview marsa-preview-linux-* SHA256SUMS --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" --prerelease --title "Marsa preview (universal engine, experimental)" \
+            --notes "Experimental build of the \`universal\` branch (${{ github.sha }}). Not for everyday use: the stable program is on the latest v* release."
